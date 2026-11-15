@@ -85,6 +85,7 @@ fn social_list_response_preserves_friend_without_dialog_and_nonfriend_with_dialo
                     sender_user_id: "outside-1".to_owned(),
                     body: "Привет".to_owned(),
                     has_image: false,
+                    call_event: None,
                     created_at: "2026-10-28T12:00:00Z".to_owned(),
                 }),
             },

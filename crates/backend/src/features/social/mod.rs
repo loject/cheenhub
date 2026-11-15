@@ -17,6 +17,7 @@ use axum::{
 
 use crate::state::AppState;
 
+pub(crate) use application::{CallHistoryRecord, record_call_event};
 pub(crate) use application::{
     DirectMessageVoiceAccess, direct_message_voice_access, direct_message_voice_accesses_for_user,
     direct_message_voice_user_ids,

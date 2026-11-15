@@ -2,6 +2,7 @@
 
 pub(crate) mod api;
 mod conversation_notice;
+mod direct_message_call_event;
 mod direct_message_chat_platform;
 mod direct_message_editing;
 mod direct_message_group;

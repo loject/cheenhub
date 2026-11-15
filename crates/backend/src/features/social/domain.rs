@@ -121,6 +121,8 @@ pub(crate) struct DmConversation {
     pub(crate) updated_at: DateTime<Utc>,
 }
 
+pub(crate) use cheenhub_contracts::rest::DmCallEvent;
+
 /// Сообщение личного диалога.
 #[derive(Debug, Clone)]
 pub(crate) struct DmMessage {
@@ -136,12 +138,38 @@ pub(crate) struct DmMessage {
     pub(crate) body: String,
     /// Идентификатор прикреплённого изображения.
     pub(crate) image_id: Option<Uuid>,
+    /// Данные системного события, если это не обычное сообщение.
+    pub(crate) call_event: Option<DmCallEvent>,
+    /// Идентификатор исходного звонка/приглашения для дедупликации.
+    pub(crate) call_event_id: Option<Uuid>,
+    /// Единственный видящий сообщение пользователь либо оба при None.
+    pub(crate) visible_to_user_id: Option<Uuid>,
     /// Время создания.
     pub(crate) created_at: DateTime<Utc>,
     /// Время последнего обновления.
     pub(crate) updated_at: DateTime<Utc>,
     /// Время мягкого удаления.
     pub(crate) deleted_at: Option<DateTime<Utc>>,
+}
+
+impl DmMessage {
+    /// Проверяет доступность события пользователю.
+    pub(crate) fn visible_to(&self, user_id: &Uuid) -> bool {
+        self.visible_to_user_id
+            .is_none_or(|viewer| viewer == *user_id)
+    }
+
+    /// Проверяет, учитывается ли запись во входящих непрочитанных.
+    pub(crate) fn unread_for(&self, user_id: &Uuid) -> bool {
+        self.visible_to(user_id)
+            && self.sender_user_id != *user_id
+            && self.call_event.as_ref().is_none_or(|event| {
+                matches!(
+                    event,
+                    DmCallEvent::DirectMissed | DmCallEvent::RoomInviteMissed { .. }
+                )
+            })
+    }
 }
 
 /// Число личных сообщений, отправленных в одну минуту окна статистики.

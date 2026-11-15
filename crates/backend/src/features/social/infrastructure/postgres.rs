@@ -19,9 +19,7 @@ use crate::features::social::infrastructure::entities::{
     self as friendships, conversation_member_states, conversation_read_checkpoints,
     dm_conversations, dm_messages,
 };
-use crate::features::social::infrastructure::postgres_read_state::{
-    ensure_member_state, increment_unread,
-};
+use crate::features::social::infrastructure::postgres_read_state::ensure_member_state;
 use crate::features::social::infrastructure::{
     DM_HISTORY_LIMIT, DmMessagePage, FriendListPage, SocialListPage, SocialStore,
     normalize_unread_count, unread_count_after_read,
@@ -212,6 +210,7 @@ impl SocialStore for PostgresSocialStore {
     async fn dm_message_page(
         &self,
         conversation_id: &Uuid,
+        viewer_user_id: &Uuid,
         before_message_id: Option<&Uuid>,
     ) -> anyhow::Result<DmMessagePage> {
         let before_message = match before_message_id {
@@ -219,6 +218,11 @@ impl SocialStore for PostgresSocialStore {
                 dm_messages::Entity::find()
                     .filter(dm_messages::Column::ConversationId.eq(*conversation_id))
                     .filter(dm_messages::Column::Id.eq(*message_id))
+                    .filter(
+                        sea_orm::Condition::any()
+                            .add(dm_messages::Column::VisibleToUserId.is_null())
+                            .add(dm_messages::Column::VisibleToUserId.eq(*viewer_user_id)),
+                    )
                     .one(&self.database)
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("dm message history cursor was not found"))?,
@@ -227,7 +231,12 @@ impl SocialStore for PostgresSocialStore {
         };
         let mut filter = Condition::all()
             .add(dm_messages::Column::ConversationId.eq(*conversation_id))
-            .add(dm_messages::Column::DeletedAt.is_null());
+            .add(dm_messages::Column::DeletedAt.is_null())
+            .add(
+                sea_orm::Condition::any()
+                    .add(dm_messages::Column::VisibleToUserId.is_null())
+                    .add(dm_messages::Column::VisibleToUserId.eq(*viewer_user_id)),
+            );
         if let Some(message) = before_message {
             filter = filter.add(
                 Condition::any()
@@ -286,6 +295,7 @@ impl SocialStore for PostgresSocialStore {
             .filter(dm_messages::Column::Id.eq(*message_id))
             .filter(dm_messages::Column::SenderUserId.eq(*author_id))
             .filter(dm_messages::Column::DeletedAt.is_null())
+            .filter(dm_messages::Column::CallEvent.is_null())
             .exec_with_returning(&self.database)
             .await?
             .into_iter()
@@ -355,6 +365,11 @@ impl SocialStore for PostgresSocialStore {
             .filter(dm_messages::Column::Id.eq(*last_read_message_id))
             .one(&self.database)
             .await?
+            .filter(|message| {
+                message
+                    .visible_to_user_id
+                    .is_none_or(|viewer| viewer == *user_id)
+            })
             .ok_or_else(|| anyhow::anyhow!("dm read message was not found in conversation"))?;
         let transaction = self.database.begin().await?;
         ensure_member_state(&transaction, conversation_id, user_id, now).await?;
@@ -377,6 +392,12 @@ impl SocialStore for PostgresSocialStore {
             .filter(dm_messages::Column::ConversationId.eq(*conversation_id))
             .filter(dm_messages::Column::DeletedAt.is_null())
             .filter(dm_messages::Column::SenderUserId.ne(*user_id))
+            .filter(dm_messages::Column::CountsAsUnread.eq(true))
+            .filter(
+                sea_orm::Condition::any()
+                    .add(dm_messages::Column::VisibleToUserId.is_null())
+                    .add(dm_messages::Column::VisibleToUserId.eq(*user_id)),
+            )
             .filter(dm_messages::Column::Seq.gt(state.last_read_seq))
             .filter(dm_messages::Column::Seq.lte(message.seq))
             .count(&transaction)
@@ -426,52 +447,7 @@ impl SocialStore for PostgresSocialStore {
     }
 
     async fn insert_dm_message(&self, message: DmMessage) -> anyhow::Result<DmMessage> {
-        let transaction = self.database.begin().await?;
-        let conversation = dm_conversations::Entity::find_by_id(message.conversation_id)
-            .lock(LockType::Update)
-            .one(&transaction)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("dm conversation was not found for message insert"))?;
-        let next_seq = dm_messages::Entity::find()
-            .filter(dm_messages::Column::ConversationId.eq(message.conversation_id))
-            .order_by_desc(dm_messages::Column::Seq)
-            .one(&transaction)
-            .await?
-            .map(|row| row.seq + 1)
-            .unwrap_or(1);
-        let inserted = dm_messages::ActiveModel {
-            id: Set(message.id),
-            conversation_id: Set(message.conversation_id),
-            seq: Set(next_seq),
-            sender_user_id: Set(message.sender_user_id),
-            body: Set(message.body),
-            image_id: Set(message.image_id),
-            created_at: Set(message.created_at),
-            updated_at: Set(message.updated_at),
-            deleted_at: Set(message.deleted_at),
-        }
-        .insert(&transaction)
-        .await?;
-
-        let recipient_user_id = if conversation.user_low_id == inserted.sender_user_id {
-            conversation.user_high_id
-        } else {
-            conversation.user_low_id
-        };
-        let mut active = conversation.into_active_model();
-        active.updated_at = Set(inserted.created_at);
-        active.update(&transaction).await?;
-        increment_unread(
-            &transaction,
-            &inserted.conversation_id,
-            &recipient_user_id,
-            inserted.created_at,
-        )
-        .await?;
-
-        let inserted = inserted.into();
-        transaction.commit().await?;
-        Ok(inserted)
+        super::postgres_messages::insert_dm_message(&self.database, message).await
     }
 
     async fn count_dm_messages(&self) -> anyhow::Result<u64> {

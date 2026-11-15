@@ -186,6 +186,7 @@ impl SocialStore for InMemorySocialStore {
     async fn dm_message_page(
         &self,
         conversation_id: &Uuid,
+        viewer_user_id: &Uuid,
         before_message_id: Option<&Uuid>,
     ) -> anyhow::Result<DmMessagePage> {
         let mut messages = self
@@ -193,7 +194,11 @@ impl SocialStore for InMemorySocialStore {
             .lock()
             .map_err(|_| poisoned())?
             .iter()
-            .filter(|row| row.conversation_id == *conversation_id && row.deleted_at.is_none())
+            .filter(|row| {
+                row.conversation_id == *conversation_id
+                    && row.deleted_at.is_none()
+                    && row.visible_to(viewer_user_id)
+            })
             .cloned()
             .collect::<Vec<_>>();
         messages.sort_by_key(|row| (row.created_at, row.id));
@@ -242,6 +247,7 @@ impl SocialStore for InMemorySocialStore {
                 && message.id == *message_id
                 && message.sender_user_id == *author_id
                 && message.deleted_at.is_none()
+                && message.call_event.is_none()
         }) else {
             return Ok(None);
         };
@@ -317,7 +323,10 @@ impl SocialStore for InMemorySocialStore {
         let message = self
             .dm_message_by_id(conversation_id, last_read_message_id)
             .await?
+            .filter(|message| message.visible_to(user_id))
             .ok_or_else(|| anyhow!("dm read message was not found in conversation"))?;
+        // Единый порядок блокировок с вставкой сообщений: messages -> member_states.
+        let messages = self.messages.lock().map_err(|_| poisoned())?;
         let mut member_states = self.member_states.lock().map_err(|_| poisoned())?;
         let state_index = member_states
             .iter()
@@ -334,15 +343,12 @@ impl SocialStore for InMemorySocialStore {
             });
         }
 
-        let incoming_read = self
-            .messages
-            .lock()
-            .map_err(|_| poisoned())?
+        let incoming_read = messages
             .iter()
             .filter(|row| {
                 row.conversation_id == *conversation_id
                     && row.deleted_at.is_none()
-                    && row.sender_user_id != *user_id
+                    && row.unread_for(user_id)
                     && row.seq > current.last_read_seq
                     && row.seq <= message.seq
             })
@@ -400,54 +406,7 @@ impl SocialStore for InMemorySocialStore {
     }
 
     async fn insert_dm_message(&self, message: DmMessage) -> anyhow::Result<DmMessage> {
-        if let Some(image_id) = message.image_id
-            && self
-                .messages
-                .lock()
-                .map_err(|_| poisoned())?
-                .iter()
-                .any(|row| row.image_id == Some(image_id))
-        {
-            return Err(anyhow::anyhow!("direct message image is already attached"));
-        }
-        let next_seq = self
-            .messages
-            .lock()
-            .map_err(|_| poisoned())?
-            .iter()
-            .filter(|row| row.conversation_id == message.conversation_id)
-            .map(|row| row.seq)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let message = DmMessage {
-            seq: next_seq,
-            ..message
-        };
-        {
-            let mut conversations = self.conversations.lock().map_err(|_| poisoned())?;
-            if let Some(conversation) = conversations
-                .iter_mut()
-                .find(|row| row.id == message.conversation_id)
-            {
-                conversation.updated_at = message.created_at;
-                let recipient_user_id = if conversation.user_low_id == message.sender_user_id {
-                    conversation.user_high_id
-                } else {
-                    conversation.user_low_id
-                };
-                self.increment_unread(
-                    &message.conversation_id,
-                    &recipient_user_id,
-                    message.created_at,
-                )?;
-            }
-        }
-        self.messages
-            .lock()
-            .map_err(|_| poisoned())?
-            .push(message.clone());
-        Ok(message)
+        super::in_memory_messages::insert_dm_message(self, message)
     }
 
     async fn count_dm_messages(&self) -> anyhow::Result<u64> {

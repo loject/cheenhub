@@ -335,6 +335,14 @@ fn lifecycle_event(invite: &VoiceRoomInvite) -> VoiceRoomInviteLifecycleEvent {
 }
 
 pub(super) async fn fanout_invite_event(state: &AppState, invite: &VoiceRoomInvite) {
+    super::call_history::record_room_invite_event(state, invite).await;
+    fanout_invite_lifecycle_only(state, invite).await;
+}
+
+/// Рассылает завершение приглашения без записи в ЛС при блокировке пары.
+///
+/// Вызывается из обработчика блокировки, уже удерживающего contact-pair guard.
+pub(super) async fn fanout_invite_lifecycle_only(state: &AppState, invite: &VoiceRoomInvite) {
     let recipient_count = state
         .realtime_hub
         .fanout_to_user_streams(

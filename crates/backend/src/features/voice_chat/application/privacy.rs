@@ -67,7 +67,8 @@ pub(crate) async fn terminate_contact_for_block(
         direct_calls::fanout_blocked_call(state, call).await;
     }
     for invite in &cancelled_invites {
-        room_invites::fanout_invite_event(state, invite).await;
+        // Блокировка пары удерживается social::block_user; повторный guard вызвал бы дедлок.
+        room_invites::fanout_invite_lifecycle_only(state, invite).await;
     }
     tracing::info!(%left, %right, ?conversation_id,
         ended_calls = ended_calls.len(), cancelled_invites = cancelled_invites.len(),

@@ -1,4 +1,4 @@
-use cheenhub_contracts::rest::{DmLastMessageSummary, FriendSummary};
+use cheenhub_contracts::rest::{DmCallEvent,DmLastMessageSummary, FriendSummary};
 
 use super::{friend_message_preview, unread_badge_label};
 
@@ -21,6 +21,7 @@ fn message_preview_marks_own_message_and_image_only_message() {
             sender_user_id: "current-user".to_owned(),
             body: " Ответ ".to_owned(),
             has_image: false,
+            call_event: None,
             created_at: "2026-09-10T00:00:00Z".to_owned(),
         }),
         friends_since: "2026-06-30T00:00:00Z".to_owned(),
@@ -39,4 +40,21 @@ fn message_preview_marks_own_message_and_image_only_message() {
         friend_message_preview(&friend, "current-user"),
         "Изображение"
     );
+}
+
+#[test]
+fn friend_preview_shows_call_event_instead_of_empty_text() {
+    let friend = FriendSummary {
+        user_id: "friend".to_owned(), nickname: "Друг".to_owned(),
+        avatar_url: None, unread_count: 1,
+        last_message: Some(DmLastMessageSummary {
+            id: "event".to_owned(), sender_user_id: "friend".to_owned(),
+            body: String::new(), has_image: false,
+            call_event: Some(DmCallEvent::DirectMissed),
+            created_at: "2026-11-12T00:00:00Z".to_owned(),
+        }),
+        friends_since: "2026-11-12T00:00:00Z".to_owned(),
+        presence: cheenhub_contracts::presence::UserPresence::default(),
+    };
+    assert_eq!(friend_message_preview(&friend, "myself"), "Пропущенный звонок");
 }

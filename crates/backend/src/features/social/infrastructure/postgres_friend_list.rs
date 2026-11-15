@@ -28,6 +28,9 @@ struct FriendListRow {
     sender_user_id: Option<Uuid>,
     message_body: Option<String>,
     image_id: Option<Uuid>,
+    call_event: Option<serde_json::Value>,
+    call_event_id: Option<Uuid>,
+    visible_to_user_id: Option<Uuid>,
     message_created_at: Option<DateTime<Utc>>,
     message_updated_at: Option<DateTime<Utc>>,
     message_deleted_at: Option<DateTime<Utc>>,
@@ -84,6 +87,9 @@ fn try_friend_list_entry(row: FriendListRow) -> anyhow::Result<FriendListEntry> 
             sender_user_id: required(row.sender_user_id, "sender_user_id")?,
             body: required(row.message_body, "message_body")?,
             image_id: row.image_id,
+            call_event: row.call_event.map(serde_json::from_value).transpose()?,
+            call_event_id: row.call_event_id,
+            visible_to_user_id: row.visible_to_user_id,
             created_at: required(row.message_created_at, "message_created_at")?,
             updated_at: required(row.message_updated_at, "message_updated_at")?,
             deleted_at: row.message_deleted_at,
@@ -118,7 +124,8 @@ SELECT f.id AS friendship_id, f.requester_user_id, f.recipient_user_id,
     CASE WHEN f.user_low_id = $1 THEN f.user_high_id ELSE f.user_low_id END AS friend_user_id,
     COALESCE(cms.unread_count, 0)::bigint AS unread_count,
     lm.id AS message_id, lm.conversation_id, lm.seq AS message_seq, lm.sender_user_id,
-    lm.body AS message_body, lm.image_id, lm.created_at AS message_created_at,
+    lm.body AS message_body, lm.image_id, lm.call_event, lm.call_event_id,
+    lm.visible_to_user_id, lm.created_at AS message_created_at,
     lm.updated_at AS message_updated_at, lm.deleted_at AS message_deleted_at
 FROM friendships AS f
 LEFT JOIN dm_conversations AS c
@@ -128,6 +135,7 @@ LEFT JOIN conversation_member_state AS cms
 LEFT JOIN LATERAL (
     SELECT m.* FROM dm_messages AS m
     WHERE m.conversation_id = c.id AND m.deleted_at IS NULL
+      AND (m.visible_to_user_id IS NULL OR m.visible_to_user_id = $1)
     ORDER BY m.seq DESC, m.id DESC LIMIT 1
 ) AS lm ON TRUE
 WHERE f.status = 'accepted' AND (f.user_low_id = $1 OR f.user_high_id = $1)

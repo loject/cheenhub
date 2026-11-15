@@ -11,6 +11,7 @@ use crate::features::text_chat::{
     is_appearing_message, message_day_key, message_time,
 };
 
+use super::direct_message_call_event::call_event_label;
 use super::direct_message_image::DirectMessageImage;
 use super::presentation::dm_as_text_message;
 
@@ -25,7 +26,9 @@ pub(super) fn prepare_direct_message_groups(
         match groups.last_mut() {
             Some(group)
                 if group.last().is_some_and(|last| {
-                    last.sender_user_id == message.sender_user_id
+                    last.call_event.is_none()
+                        && message.call_event.is_none()
+                        && last.sender_user_id == message.sender_user_id
                         && message_day_key(&last.created_at) == message_day_key(&message.created_at)
                 }) =>
             {
@@ -44,15 +47,19 @@ pub(super) fn prepare_direct_message_groups(
             let date_label = (previous_day_key.as_ref() != Some(&day_key))
                 .then(|| friendly_message_date(&first_message.created_at));
             previous_day_key = Some(day_key);
-            let estimated_height = estimated_group_height(
-                group.iter().map(|message| message.body.chars().count()),
-                group.iter().filter_map(|message| {
-                    message
-                        .image
-                        .as_ref()
-                        .map(|image| estimated_image_preview_height(image.width, image.height))
-                }),
-            );
+            let estimated_height = if first_message.call_event.is_some() {
+                76.0
+            } else {
+                estimated_group_height(
+                    group.iter().map(|message| message.body.chars().count()),
+                    group.iter().filter_map(|message| {
+                        message
+                            .image
+                            .as_ref()
+                            .map(|image| estimated_image_preview_height(image.width, image.height))
+                    }),
+                )
+            };
             Some((
                 first_message.id.clone(),
                 date_label,
@@ -82,6 +89,25 @@ pub(super) fn DirectMessageGroup(
     let is_own_group = first_message.sender_user_id == current_user.id;
     let sent_time = message_time(&first_message.created_at);
     let sent_datetime = full_message_datetime(&first_message.created_at);
+
+    if let Some(event) = &first_message.call_event {
+        let label = call_event_label(event);
+        return rsx! {
+            div { class: "flex justify-center px-3 py-2",
+                div {
+                    class: "flex max-w-full items-center gap-2 rounded-xl border border-white/10 bg-zinc-800/50 px-3 py-2 text-xs text-zinc-300",
+                    span { class: "shrink-0 text-base text-zinc-400", "☎" }
+                    span { class: "min-w-0 break-words", "{label}" }
+                    time {
+                        class: "shrink-0 text-[11px] tabular-nums text-zinc-500",
+                        datetime: "{first_message.created_at}",
+                        title: "{sent_datetime}",
+                        "{sent_time}"
+                    }
+                }
+            }
+        };
+    }
 
     rsx! {
         div {

@@ -367,6 +367,9 @@ async fn fanout_call_event(
     end_reason: Option<DirectCallEndReason>,
     ended_at: Option<DateTime<Utc>>,
 ) {
+    if let (Some(reason), Some(ended_at)) = (end_reason, ended_at) {
+        super::call_history::record_direct_call_event(state, call, reason, ended_at).await;
+    }
     if let (Some(reason), Some(ended_at)) = (end_reason, ended_at)
         && social::ensure_not_blocked(state, &call.caller_user_id, &call.callee_user_id)
             .await

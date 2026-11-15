@@ -16,6 +16,7 @@ use crate::state::AppState;
 
 mod activity;
 mod avatar;
+mod call_history;
 mod direct_call_push;
 mod direct_calls;
 mod fanout;

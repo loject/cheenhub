@@ -158,6 +158,7 @@ fn last_message_summary(message: DmMessage) -> DmLastMessageSummary {
         sender_user_id: message.sender_user_id.to_string(),
         body: message.body,
         has_image: message.image_id.is_some(),
+        call_event: message.call_event,
         created_at: message.created_at.to_rfc3339(),
     }
 }

@@ -54,10 +54,10 @@ pub use servers::{
     UpdateServerSystemAccountRequest,
 };
 pub use social::{
-    DmConversationSummary, DmImageAttachmentSummary, DmLastMessageSummary, DmMessageDeliveryStatus,
-    DmMessageSummary, EditDmMessageRequest, EditDmMessageResponse, FriendRequestStatus,
-    FriendRequestSummary, FriendSummary, ListDmConversationsResponse, ListDmMessagesResponse,
-    ListFriendRequestsResponse, ListFriendsQuery, ListFriendsResponse,
+    DmCallEvent, DmConversationSummary, DmImageAttachmentSummary, DmLastMessageSummary,
+    DmMessageDeliveryStatus, DmMessageSummary, EditDmMessageRequest, EditDmMessageResponse,
+    FriendRequestStatus, FriendRequestSummary, FriendSummary, ListDmConversationsResponse,
+    ListDmMessagesResponse, ListFriendRequestsResponse, ListFriendsQuery, ListFriendsResponse,
     MarkDmConversationReadRequest, MarkDmConversationReadResponse, OpenDmConversationRequest,
     OpenDmConversationResponse, SearchUsersResponse, SendDmMessageRequest, SendDmMessageResponse,
     SendFriendRequestRequest, SendFriendRequestResponse, UploadDmImageResponse, UserRelationStatus,

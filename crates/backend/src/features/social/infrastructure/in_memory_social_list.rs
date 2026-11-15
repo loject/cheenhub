@@ -70,7 +70,9 @@ pub(super) async fn social_list_page(
                 messages
                     .iter()
                     .filter(|message| {
-                        message.conversation_id == conversation.id && message.deleted_at.is_none()
+                        message.conversation_id == conversation.id
+                            && message.deleted_at.is_none()
+                            && message.visible_to(user_id)
                     })
                     .max_by_key(|message| (message.seq, message.id))
                     .cloned()

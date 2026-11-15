@@ -110,7 +110,7 @@ pub(crate) async fn list_dm_messages(
         .transpose()?;
     let page = state
         .social_store
-        .dm_message_page(&conversation.id, before_message_id.as_ref())
+        .dm_message_page(&conversation.id, user_id, before_message_id.as_ref())
         .await
         .map_err(|error| {
             if before_message_id.is_some() {
@@ -144,12 +144,12 @@ pub(crate) async fn mark_dm_conversation_read(
         "Сообщение не найдено в этом диалоге.",
     )?;
     let friend_user_id = other_user_id(&conversation, user_id);
-    if state
+    if !state
         .social_store
         .dm_message_by_id(&conversation.id, &last_read_message_id)
         .await
         .map_err(SocialError::Internal)?
-        .is_none()
+        .is_some_and(|message| message.visible_to(user_id))
     {
         tracing::warn!(
             conversation_id = %conversation.id,
@@ -255,6 +255,9 @@ pub(crate) async fn send_dm_message(
             sender_user_id: *user_id,
             body,
             image_id,
+            call_event: None,
+            call_event_id: None,
+            visible_to_user_id: None,
             created_at: now,
             updated_at: now,
             deleted_at: None,
@@ -352,7 +355,10 @@ pub(crate) async fn edit_dm_message(
         .map_err(SocialError::Internal)?
         .ok_or_else(|| SocialError::NotFound("Сообщение не найдено.".to_owned()))?;
 
-    if original.sender_user_id != *user_id || original.deleted_at.is_some() {
+    if original.sender_user_id != *user_id
+        || original.deleted_at.is_some()
+        || original.call_event.is_some()
+    {
         tracing::warn!(
             conversation_id = %conversation_id,
             message_id = %message_id,
