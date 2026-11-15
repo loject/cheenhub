@@ -5,7 +5,9 @@ use dioxus::prelude::*;
 
 use cheenhub_contracts::realtime::{DirectCallEndReason, DirectCallState};
 
-use crate::features::voice_chat::{DirectCallHandle, DirectCallUiState, VoiceConnectionHandle};
+use crate::features::voice_chat::{
+    DirectCallHandle, DirectCallUiState, VoiceConnectionHandle, VoiceConnectionState,
+};
 
 use super::voice_target::direct_message_voice_target;
 
@@ -25,10 +27,15 @@ pub(crate) fn DirectMessageVoiceButton(conversation: DmConversationSummary) -> E
     let active = call
         .as_ref()
         .is_some_and(|call| call.state == DirectCallState::Active);
-    let media_active = voice
-        .state()
-        .active_target()
-        .is_some_and(|active_target| active_target.matches(&target));
+    let voice_state = voice.state();
+    let media_active = matches!(
+        &voice_state,
+        VoiceConnectionState::Connecting { target: active_target }
+            | VoiceConnectionState::Connected {
+                target: active_target,
+                ..
+            } if active_target.matches(&target)
+    );
     let ringing = call
         .as_ref()
         .is_some_and(|call| call.state == DirectCallState::Ringing);

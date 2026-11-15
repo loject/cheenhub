@@ -94,9 +94,14 @@ pub(crate) fn DirectMessageWorkspace(
     let mut direct_chat_open = use_signal(direct_message_chat_platform::open_by_default);
     let target = direct_message_voice_target(&conversation);
     let voice_state = voice.state();
-    let selected_voice_media_active = voice_state
-        .active_target()
-        .is_some_and(|active| active.matches(&target));
+    let selected_voice_media_active = matches!(
+        &voice_state,
+        VoiceConnectionState::Connecting { target: active_target }
+            | VoiceConnectionState::Connected {
+                target: active_target,
+                ..
+            } if active_target.matches(&target)
+    );
     let selected_voice_active =
         selected_voice_media_active || direct_call.is_visible_for_conversation(&conversation.id);
     let selected_voice_connected = matches!(
@@ -176,10 +181,15 @@ pub(crate) fn DirectMessageWorkspace(
         let voice = voice.clone();
         let direct_call = direct_call.clone();
         move || {
-            let media_active = voice
-                .state()
-                .active_target()
-                .is_some_and(|active| active.matches(&target));
+            let voice_state = voice.state();
+            let media_active = matches!(
+                &voice_state,
+                VoiceConnectionState::Connecting { target: active_target }
+                    | VoiceConnectionState::Connected {
+                        target: active_target,
+                        ..
+                    } if active_target.matches(&target)
+            );
             let call_active =
                 media_active || direct_call.is_visible_for_conversation(&conversation_id);
             let generation = voice_surface_generation.peek().wrapping_add(1);
