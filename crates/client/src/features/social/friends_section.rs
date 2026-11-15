@@ -140,6 +140,9 @@ fn friend_message_preview(friend: &FriendSummary, current_user_id: &str) -> Stri
     let Some(message) = &friend.last_message else {
         return "Начните общение".to_owned();
     };
+    if let Some(event) = &message.call_event {
+        return super::direct_message_call_event::call_event_label(event);
+    }
     let content = if message.body.trim().is_empty() && message.has_image {
         "Изображение".to_owned()
     } else {

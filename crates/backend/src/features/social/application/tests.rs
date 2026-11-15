@@ -1,3 +1,4 @@
+mod call_history;
 mod deletion;
 mod editing;
 mod friend_list;

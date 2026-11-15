@@ -171,6 +171,9 @@ fn social_message_preview(entry: &SocialListEntrySummary, current_user_id: &str)
     let Some(message) = &entry.last_message else {
         return "Начните общение".to_owned();
     };
+    if let Some(event) = &message.call_event {
+        return super::direct_message_call_event::call_event_label(event);
+    }
     let content = if message.body.trim().is_empty() && message.has_image {
         "Изображение".to_owned()
     } else {

@@ -1,6 +1,7 @@
 //! Сценарии приложения для друзей и личных сообщений.
 
 mod attachments;
+mod call_history;
 mod direct_messages;
 mod friend_list;
 mod friendship_policy;
@@ -30,6 +31,7 @@ pub(super) use friendship_policy::relation_statuses;
 pub(crate) use attachments::{
     attachment_summaries_by_conversation, attachment_summary, dm_image, upload_dm_image,
 };
+pub(crate) use call_history::{CallHistoryRecord, record_call_event};
 pub(crate) use direct_messages::{
     edit_dm_message, list_dm_conversations, list_dm_messages, mark_dm_conversation_read,
     open_dm_conversation, send_dm_message,

@@ -138,6 +138,14 @@ pub mod dm_messages {
         pub body: String,
         /// Прикреплённое изображение.
         pub image_id: Option<Uuid>,
+        /// Системное событие звонка в формате JSON.
+        pub call_event: Option<Json>,
+        /// Учитывается ли запись в непрочитанных сообщениях.
+        pub counts_as_unread: bool,
+        /// Идентификатор исходного события для уникальной записи.
+        pub call_event_id: Option<Uuid>,
+        /// Единственный пользователь, которому видно системное событие.
+        pub visible_to_user_id: Option<Uuid>,
         /// Время создания.
         pub created_at: DateTimeUtc,
         /// Время последнего изменения.

@@ -72,6 +72,7 @@ pub(super) async fn friend_summaries(
                 sender_user_id: message.sender_user_id.to_string(),
                 body: message.body,
                 has_image: message.image_id.is_some(),
+                call_event: message.call_event,
                 created_at: message.created_at.to_rfc3339(),
             }),
             friends_since: entry.friendship.updated_at.to_rfc3339(),
@@ -332,6 +333,7 @@ fn message_summary_from_parts(
         delivery_status: delivery_status(&message, current_user_id, recipient_last_read_seq),
         body: message.body,
         image,
+        call_event: message.call_event,
         created_at: message.created_at.to_rfc3339(),
         edited_at,
     }

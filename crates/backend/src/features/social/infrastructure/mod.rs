@@ -5,6 +5,7 @@ mod in_memory;
 mod in_memory_friend_list;
 mod in_memory_friendships;
 mod in_memory_message_counts;
+mod in_memory_messages;
 mod in_memory_privacy;
 mod in_memory_read_state;
 mod in_memory_social_list;
@@ -13,6 +14,7 @@ mod postgres_conversions;
 mod postgres_friend_list;
 mod postgres_friendships;
 mod postgres_message_counts;
+mod postgres_messages;
 mod postgres_privacy;
 mod postgres_read_state;
 mod postgres_social_list;
@@ -169,6 +171,7 @@ pub(crate) trait SocialStore: PrivacyStore + Send + Sync {
     async fn dm_message_page(
         &self,
         conversation_id: &Uuid,
+        viewer_user_id: &Uuid,
         before_message_id: Option<&Uuid>,
     ) -> anyhow::Result<DmMessagePage>;
 

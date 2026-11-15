@@ -79,6 +79,9 @@ pub struct DmLastMessageSummary {
     pub sender_user_id: String,
     /// Текст сообщения.
     pub body: String,
+    /// Системное событие звонка, если запись не является обычным сообщением.
+    #[serde(default)]
+    pub call_event: Option<DmCallEvent>,
     /// Есть ли у сообщения прикреплённое изображение.
     pub has_image: bool,
     /// Временная метка создания в формате RFC3339.
@@ -191,6 +194,53 @@ pub enum DmMessageDeliveryStatus {
     Read,
 }
 
+/// Системное событие звонка, отображаемое в истории личного диалога.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DmCallEvent {
+    /// Входящий звонок остался без ответа.
+    DirectMissed,
+    /// Получатель отклонил личный звонок.
+    DirectDeclined,
+    /// Инициатор отменил ожидающий звонок.
+    DirectCancelled,
+    /// Принятый личный звонок завершился.
+    DirectEnded {
+        /// Продолжительность разговора в секундах.
+        duration_seconds: u64,
+    },
+    /// Приглашённый не ответил на приглашение в голосовую комнату.
+    RoomInviteMissed {
+        /// Название сервера на момент приглашения.
+        server_name: String,
+        /// Название голосовой комнаты на момент приглашения.
+        room_name: String,
+    },
+    /// Приглашённый отклонил приглашение в голосовую комнату.
+    RoomInviteDeclined {
+        /// Название сервера на момент приглашения.
+        server_name: String,
+        /// Название голосовой комнаты на момент приглашения.
+        room_name: String,
+    },
+    /// Отправитель отменил приглашение в голосовую комнату.
+    RoomInviteCancelled {
+        /// Название сервера на момент приглашения.
+        server_name: String,
+        /// Название голосовой комнаты на момент приглашения.
+        room_name: String,
+    },
+    /// Участник завершил посещение голосовой комнаты по приглашению.
+    RoomInviteEnded {
+        /// Название сервера на момент приглашения.
+        server_name: String,
+        /// Название голосовой комнаты на момент приглашения.
+        room_name: String,
+        /// Продолжительность участия в секундах.
+        duration_seconds: u64,
+    },
+}
+
 /// Краткие данные сообщения личного диалога.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmMessageSummary {
@@ -210,6 +260,9 @@ pub struct DmMessageSummary {
     pub body: String,
     /// Изображение, прикреплённое к сообщению.
     pub image: Option<DmImageAttachmentSummary>,
+    /// Системное событие звонка, если запись не является обычным сообщением.
+    #[serde(default)]
+    pub call_event: Option<DmCallEvent>,
     /// Статус доставки для текущего пользователя, если сообщение исходящее.
     pub delivery_status: Option<DmMessageDeliveryStatus>,
     /// Временная метка создания в формате RFC3339.

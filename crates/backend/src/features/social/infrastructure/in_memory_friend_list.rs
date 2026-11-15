@@ -45,7 +45,9 @@ pub(super) fn friend_list_page(
                 messages
                     .iter()
                     .filter(|row| {
-                        row.conversation_id == conversation.id && row.deleted_at.is_none()
+                        row.conversation_id == conversation.id
+                            && row.deleted_at.is_none()
+                            && row.visible_to(user_id)
                     })
                     .max_by_key(|row| (row.seq, row.id))
                     .cloned()

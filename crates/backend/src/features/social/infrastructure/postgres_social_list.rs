@@ -32,6 +32,9 @@ struct SocialListRow {
     message_sender_user_id: Option<Uuid>,
     message_body: Option<String>,
     message_image_id: Option<Uuid>,
+    message_call_event: Option<serde_json::Value>,
+    message_call_event_id: Option<Uuid>,
+    message_visible_to_user_id: Option<Uuid>,
     message_created_at: Option<DateTime<Utc>>,
     message_updated_at: Option<DateTime<Utc>>,
     message_deleted_at: Option<DateTime<Utc>>,
@@ -114,6 +117,12 @@ fn try_entry(row: SocialListRow, current_user_id: Uuid) -> anyhow::Result<Social
             sender_user_id: required(row.message_sender_user_id, "message_sender_user_id")?,
             body: required(row.message_body, "message_body")?,
             image_id: row.message_image_id,
+            call_event: row
+                .message_call_event
+                .map(serde_json::from_value)
+                .transpose()?,
+            call_event_id: row.message_call_event_id,
+            visible_to_user_id: row.message_visible_to_user_id,
             created_at: required(row.message_created_at, "message_created_at")?,
             updated_at: required(row.message_updated_at, "message_updated_at")?,
             deleted_at: row.message_deleted_at,
@@ -156,7 +165,10 @@ WITH peers AS (
         cms.updated_at AS read_updated_at,
         lm.id AS message_id, lm.seq AS message_seq,
         lm.sender_user_id AS message_sender_user_id, lm.body AS message_body,
-        lm.image_id AS message_image_id, lm.created_at AS message_created_at,
+        lm.image_id AS message_image_id, lm.call_event AS message_call_event,
+        lm.call_event_id AS message_call_event_id,
+        lm.visible_to_user_id AS message_visible_to_user_id,
+        lm.created_at AS message_created_at,
         lm.updated_at AS message_updated_at, lm.deleted_at AS message_deleted_at
     FROM peers AS p
     JOIN users AS u ON u.id = p.user_id AND u.kind = 'user'
@@ -168,6 +180,7 @@ WITH peers AS (
     LEFT JOIN LATERAL (
         SELECT m.* FROM dm_messages AS m
         WHERE m.conversation_id = c.id AND m.deleted_at IS NULL
+          AND (m.visible_to_user_id IS NULL OR m.visible_to_user_id = $1)
         ORDER BY m.seq DESC, m.id DESC LIMIT 1
     ) AS lm ON TRUE
 )

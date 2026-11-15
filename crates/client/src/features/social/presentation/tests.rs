@@ -112,6 +112,7 @@ fn message(id: &str, seq: i64, body: &str) -> DmMessageSummary {
         body: body.to_owned(),
         image: None,
         delivery_status: None,
+        call_event: None,
         created_at: "2026-10-23T00:00:00Z".to_owned(),
         edited_at: None,
     }

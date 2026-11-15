@@ -28,6 +28,13 @@ impl From<dm_messages::Model> for DmMessage {
             sender_user_id: row.sender_user_id,
             body: row.body,
             image_id: row.image_id,
+            call_event: row
+                .call_event
+                .map(serde_json::from_value)
+                .transpose()
+                .expect("invalid stored dm call event"),
+            call_event_id: row.call_event_id,
+            visible_to_user_id: row.visible_to_user_id,
             created_at: row.created_at,
             updated_at: row.updated_at,
             deleted_at: row.deleted_at,
