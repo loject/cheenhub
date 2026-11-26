@@ -5,7 +5,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dioxus::core::{Runtime, ScopeId, current_scope_id};
-use dioxus::logger::tracing::{info, warn};
+use dioxus::logger::tracing::{debug, info, warn};
 use dioxus::prelude::spawn;
 use futures_channel::{mpsc, oneshot};
 use futures_util::future::LocalBoxFuture;
@@ -59,6 +59,16 @@ impl ScreenShareBackend for WindowsScreenShareBackend {
             );
 
             let control = Arc::new(CaptureControl::default());
+            let pending_control = control.clone();
+            callbacks
+                .start_control
+                .register_cleanup(std::rc::Rc::new(move || {
+                    pending_control.request_stop();
+                    debug!("cancelled pending Windows screen capture");
+                }));
+            if callbacks.start_control.is_cancelled() {
+                return Err(ScreenShareError::new("Запуск демонстрации был отменён."));
+            }
             control
                 .desired_bitrate
                 .store(bitrate_bps, std::sync::atomic::Ordering::Relaxed);

@@ -107,8 +107,13 @@ fn spawn_screen_share_callback_relay(
                         }
                         let ended_generation_value = next_generation(&mut generation);
                         audio_state.set(super::backend::ScreenShareAudioState::Off);
-                        pending_start.set(None);
-                        session.set(None);
+                        let control = pending_start.write().take();
+                        if let Some(control) = control { control.cancel(); }
+                        let active = session.write().take();
+                        if let Some(active) = active {
+                            let cleanup = active.stop();
+                            spawn(async move { if let Err(error) = cleanup.await { warn!(%error, "failed to clean up ended screen sharing capture"); } });
+                        }
                         status.set(ScreenShareStatus::Idle);
                         info!(
                             generation = ended_generation_value,
@@ -122,8 +127,13 @@ fn spawn_screen_share_callback_relay(
                         }
                         let error_generation_value = next_generation(&mut generation);
                         audio_state.set(super::backend::ScreenShareAudioState::Off);
-                        pending_start.set(None);
-                        session.set(None);
+                        let control = pending_start.write().take();
+                        if let Some(control) = control { control.cancel(); }
+                        let active = session.write().take();
+                        if let Some(active) = active {
+                            let cleanup = active.stop();
+                            spawn(async move { if let Err(error) = cleanup.await { warn!(%error, "failed to clean up ended screen sharing capture"); } });
+                        }
                         status.set(status_from_runtime_error(error.clone()));
                         warn!(
                             %error,

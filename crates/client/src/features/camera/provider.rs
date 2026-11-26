@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use cheenhub_contracts::ServerLimits;
+use dioxus::core::Runtime;
 use dioxus::prelude::*;
 
 use crate::features::toast::ToastHandle;
@@ -18,6 +19,8 @@ pub(crate) struct CameraHandle {
     pub(super) status: Signal<CameraStatus>,
     pub(super) session: Signal<Option<Rc<dyn CameraSession>>>,
     pub(super) generation: Signal<u64>,
+    pub(super) provider_scope: ScopeId,
+    pub(super) start_control: Signal<Option<super::backend::CameraStartControl>>,
     pub(super) backend: Rc<dyn CameraBackend>,
     pub(super) toast: ToastHandle,
     /// Серверные лимиты качества; `None` — DM-fallback настройки.
@@ -63,8 +66,9 @@ impl CameraHandle {
         let message = "Не удалось изменить качество камеры. Включи камеру повторно.";
         status.set(CameraStatus::Error(message.to_owned()));
         self.toast.warning(message.to_owned());
+        let cleanup = active_session.stop();
         spawn(async move {
-            if let Err(error) = active_session.stop().await {
+            if let Err(error) = cleanup.await {
                 warn!(%error, "failed to stop camera after bitrate update failure");
             }
         });
@@ -85,29 +89,64 @@ impl CameraHandle {
         let config_limits = self.limits();
         let limits = self.limits;
         let start_generation = next_generation(&mut generation);
+        let control = super::backend::CameraStartControl::default();
+        let mut pending_start = self.start_control;
+        pending_start.set(Some(control.clone()));
+        let result_control = control.clone();
+        let (sender, receiver) = futures_channel::oneshot::channel();
         status.set(CameraStatus::Starting);
 
         info!("starting camera capture");
-        spawn(async move {
-            let callbacks = camera_callbacks(
-                on_frame.clone(),
+        let callbacks = Runtime::current().in_scope(self.provider_scope, || {
+            camera_callbacks(
+                on_frame,
                 session,
                 status,
                 generation,
                 start_generation,
-            );
-            match backend
-                .start(
-                    CameraConfig::default().with_limits(config_limits),
-                    callbacks,
-                )
-                .await
-            {
+                pending_start,
+                control.clone(),
+            )
+        });
+        Runtime::current().in_scope(ScopeId::ROOT, || {
+            spawn(async move {
+                if control.is_cancelled() {
+                    return;
+                }
+                let result = backend
+                    .start(
+                        CameraConfig::default().with_limits(config_limits),
+                        callbacks,
+                    )
+                    .await;
+                if let Ok(active) = &result {
+                    let active = active.clone();
+                    control.register_cleanup(move || {
+                        drop(active.stop());
+                    });
+                }
+                if let Err(Ok(active)) = sender.send(result)
+                    && let Err(error) = active.stop().await
+                {
+                    warn!(%error, "failed to stop unobserved camera capture");
+                }
+            })
+        });
+        Runtime::current().in_scope(self.provider_scope, || spawn(async move {
+            let Ok(result) = receiver.await else { return; };
+            // Освобождение ресурсов при ошибке не отменяет обработку актуального результата.
+            match result {
                 Ok(next_session) => {
                     if generation() != start_generation {
                         if let Err(error) = next_session.stop().await {
                             warn!(%error, "failed to stop stale camera capture after start");
                         }
+                        return;
+                    }
+                    if result_control.is_cancelled() {
+                        pending_start.set(None);
+                        status.set(CameraStatus::Idle);
+                        debug!("discarded stopped camera capture before publication");
                         return;
                     }
                     let current_limits = *limits.peek();
@@ -118,10 +157,14 @@ impl CameraHandle {
                             .bitrate_bps;
                         if let Err(error) = next_session.set_bitrate_bps(bitrate) {
                             warn!(%error, bitrate, "failed to apply camera bitrate after startup");
+                            result_control.disarm();
+                            pending_start.set(None);
                             handle.fail_bitrate_update(next_session);
                             return;
                         }
                     }
+                    result_control.disarm();
+                    pending_start.set(None);
                     session.set(Some(next_session));
                     status.set(CameraStatus::Live);
                     info!("camera capture started");
@@ -130,6 +173,8 @@ impl CameraHandle {
                     if generation() != start_generation {
                         return;
                     }
+                    result_control.cancel();
+                    pending_start.set(None);
                     let next_status = status_from_error(error.clone());
                     warn!(%error, status = ?next_status, "failed to start camera capture");
                     if error.is_unsupported_browser() {
@@ -139,33 +184,31 @@ impl CameraHandle {
                     status.set(next_status);
                 }
             }
-        });
+        }));
     }
 
     /// Останавливает активную сессию камеры.
     pub(crate) fn stop(&self) {
         let mut generation = self.generation;
-        let stop_generation = next_generation(&mut generation);
-        let Some(active_session) = self.session.peek().clone() else {
-            let mut status = self.status;
-            status.set(CameraStatus::Idle);
-            return;
-        };
-
+        next_generation(&mut generation);
+        let mut pending = self.start_control;
+        let control = pending.write().take();
+        if let Some(control) = control {
+            control.cancel();
+        }
         let mut session = self.session;
+        let active = session.write().take();
         let mut status = self.status;
-        info!("stopping camera capture");
-        spawn(async move {
-            if let Err(error) = active_session.stop().await {
-                warn!(%error, "failed to stop camera capture cleanly");
-            }
-            if generation() != stop_generation {
-                return;
-            }
-            session.set(None);
-            status.set(CameraStatus::Idle);
-            info!("camera capture stopped");
-        });
+        status.set(CameraStatus::Idle);
+        if let Some(active) = active {
+            let cleanup = active.stop();
+            info!("stopping camera capture");
+            spawn(async move {
+                if let Err(error) = cleanup.await {
+                    warn!(%error, "failed to stop camera capture cleanly");
+                }
+            });
+        }
     }
 
     /// Переключает захват камеры.

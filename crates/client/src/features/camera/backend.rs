@@ -1,6 +1,9 @@
 //! Контракты backend'а камеры.
 
 use std::fmt;
+
+mod start_control;
+pub(crate) use start_control::CameraStartControl;
 use std::rc::Rc;
 
 use cheenhub_contracts::ServerLimits;
@@ -72,6 +75,8 @@ pub(crate) struct CameraCallbacks {
     pub(crate) on_ended: CameraEndedCallback,
     /// Сообщает о неустранимой ошибке действующего захвата или кодировщика.
     pub(crate) on_error: Rc<dyn Fn(CameraError)>,
+    /// Отмена ресурсов незавершённого захвата.
+    pub(crate) start_control: CameraStartControl,
 }
 
 /// Один закодированный кадр камеры.
@@ -115,7 +120,7 @@ pub(crate) trait CameraSession {
     /// Запрашивает новый целевой битрейт в битах в секунду без перезапуска захвата.
     fn set_bitrate_bps(&self, bitrate_bps: u32) -> Result<(), CameraError>;
 
-    /// Останавливает захват и освобождает ресурсы backend'а.
+    /// Инициирует остановку при вызове; future ожидает завершения очистки.
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), CameraError>>;
 }
 

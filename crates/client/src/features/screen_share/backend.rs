@@ -73,7 +73,7 @@ pub(crate) struct ScreenShareStartControl {
 #[derive(Default)]
 struct ScreenShareStartState {
     cancelled: Cell<bool>,
-    cleanup: RefCell<Option<Rc<dyn Fn()>>>,
+    cleanup: RefCell<Vec<Rc<dyn Fn()>>>,
 }
 
 impl ScreenShareStartControl {
@@ -82,18 +82,28 @@ impl ScreenShareStartControl {
         if self.state.cancelled.replace(true) {
             return;
         }
-        if let Some(cleanup) = self.state.cleanup.borrow_mut().take() {
-            cleanup();
+        let cleanup = std::mem::take(&mut *self.state.cleanup.borrow_mut());
+        for release in cleanup.into_iter().rev() {
+            release();
         }
     }
 
-    /// Регистрирует освобождение ресурсов, созданных до завершения запуска.
+    /// Регистрирует освобождение ресурса незавершённого запуска.
+    ///
+    /// Не заменяет ранее зарегистрированные обработчики; после отмены
+    /// освобождает поздний ресурс сразу.
     pub(crate) fn register_cleanup(&self, cleanup: Rc<dyn Fn()>) {
         if self.is_cancelled() {
             cleanup();
         } else {
-            self.state.cleanup.replace(Some(cleanup));
+            self.state.cleanup.borrow_mut().push(cleanup);
         }
+    }
+
+    /// Передаёт ответственность за очистку опубликованной сессии её владельцу.
+    pub(crate) fn disarm(&self) {
+        let cleanup = std::mem::take(&mut *self.state.cleanup.borrow_mut());
+        drop(cleanup);
     }
 
     /// Проверяет отмену после асинхронного шага запуска.
@@ -343,7 +353,7 @@ pub(crate) trait ScreenShareSession {
     ) -> Option<futures_channel::mpsc::Receiver<EncodedScreenAudioFrame>> {
         None
     }
-    /// Stops capture and releases backend resources.
+    /// Инициирует остановку при вызове; future ожидает завершения освобождения ресурсов.
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), ScreenShareError>>;
 }
 

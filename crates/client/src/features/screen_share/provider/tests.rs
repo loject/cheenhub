@@ -33,11 +33,8 @@ impl ScreenShareSession for TestSession {
         'static,
         Result<(), crate::features::screen_share::backend::ScreenShareError>,
     > {
-        let stop_count = self.0.clone();
-        Box::pin(async move {
-            stop_count.set(stop_count.get() + 1);
-            Ok(())
-        })
+        self.0.set(self.0.get() + 1);
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -57,7 +54,7 @@ fn late_start_result_is_stopped_when_provider_receiver_was_dropped() {
 }
 
 #[test]
-fn cancelled_start_result_is_stopped_without_reaching_provider() {
+fn cancelled_start_result_is_stopped_before_reaching_provider() {
     let stop_count = Rc::new(Cell::new(0));
     let session: Rc<dyn ScreenShareSession> = Rc::new(TestSession(stop_count.clone()));
     let control = ScreenShareStartControl::default();
@@ -72,8 +69,9 @@ fn cancelled_start_result_is_stopped_without_reaching_provider() {
     assert!(
         receiver
             .now_or_never()
-            .expect("sender was dropped")
-            .is_err()
+            .expect("cancelled result was delivered")
+            .expect("result channel remains open")
+            .is_ok()
     );
 }
 
@@ -258,4 +256,133 @@ fn failed_bitrate_update_marks_screen_share_failed_and_releases_session() {
         assert_eq!(handle.limits(), Some(limits));
         assert_eq!(*handle.generation.peek(), 1);
     });
+}
+
+#[test]
+fn stop_revokes_active_capture_before_cleanup_future_is_polled() {
+    struct Session(Rc<std::cell::Cell<bool>>);
+    impl ScreenShareSession for Session {
+        fn set_bitrate_bps(&self, _: u32) -> Result<(), ScreenShareError> {
+            Ok(())
+        }
+        fn stop(&self) -> LocalBoxFuture<'static, Result<(), ScreenShareError>> {
+            self.0.set(true);
+            futures_util::future::pending().boxed_local()
+        }
+    }
+    let dom = VirtualDom::new(|| rsx! {});
+    dom.in_scope(ScopeId::ROOT, || {
+        let stopped = Rc::new(std::cell::Cell::new(false));
+        let mut handle = ScreenShareHandle::for_test();
+        handle.session.set(Some(Rc::new(Session(stopped.clone()))));
+        handle.status.set(super::ScreenShareStatus::Live);
+        handle.stop();
+        assert!(stopped.get());
+        assert!(handle.session.peek().is_none());
+        assert_eq!(handle.status(), super::ScreenShareStatus::Idle);
+    });
+}
+
+#[test]
+fn cancellation_stops_delivered_capture_before_provider_observes_it() {
+    struct PendingSession(Rc<std::cell::Cell<bool>>);
+    impl ScreenShareSession for PendingSession {
+        fn set_bitrate_bps(&self, _: u32) -> Result<(), ScreenShareError> {
+            Ok(())
+        }
+        fn stop(&self) -> LocalBoxFuture<'static, Result<(), ScreenShareError>> {
+            self.0.set(true);
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let stopped = Rc::new(std::cell::Cell::new(false));
+    let session = Rc::new(PendingSession(stopped.clone()));
+    let control = ScreenShareStartControl::default();
+    let (sender, receiver) = futures_channel::oneshot::channel();
+
+    futures_util::FutureExt::now_or_never(deliver_start_result(
+        Ok(session),
+        control.clone(),
+        sender,
+    ))
+    .unwrap();
+    assert!(!stopped.get());
+    drop(receiver);
+    control.cancel();
+
+    assert!(stopped.get());
+}
+
+#[test]
+fn startup_failure_after_backend_cleanup_reaches_provider() {
+    struct FailedStart;
+    impl ScreenShareBackend for FailedStart {
+        fn start(
+            &self,
+            _: ScreenShareStartRequest,
+            callbacks: ScreenShareCallbacks,
+        ) -> LocalBoxFuture<'static, Result<Rc<dyn ScreenShareSession>, ScreenShareError>> {
+            async move {
+                callbacks.start_control.cancel();
+                Err(ScreenShareError::new("capture failed"))
+            }
+            .boxed_local()
+        }
+    }
+    let mut dom = VirtualDom::new(|| rsx! {});
+    dom.rebuild_in_place();
+    let handle = dom.in_scope(ScopeId::ROOT, || {
+        let mut handle = ScreenShareHandle::for_test();
+        handle.backend = Rc::new(FailedStart);
+        handle.pending_on_frame.replace(Some(Rc::new(|_| {})));
+        handle.start_selected(ScreenShareSelection::browser_default());
+        handle
+    });
+    for _ in 0..4 {
+        let _ = dom.wait_for_work().now_or_never();
+        dom.render_immediate_to_vec();
+    }
+    assert!(matches!(
+        &*handle.status.peek(),
+        super::ScreenShareStatus::Error(_)
+    ));
+    assert!(handle.start_control.peek().is_none());
+    assert!(handle.session.peek().is_none());
+}
+
+#[test]
+fn cancelled_successful_start_does_not_leave_provider_starting() {
+    struct CancelledStart(Rc<Cell<usize>>);
+    impl ScreenShareBackend for CancelledStart {
+        fn start(
+            &self,
+            _: ScreenShareStartRequest,
+            callbacks: ScreenShareCallbacks,
+        ) -> LocalBoxFuture<'static, Result<Rc<dyn ScreenShareSession>, ScreenShareError>> {
+            let stopped = self.0.clone();
+            async move {
+                callbacks.start_control.cancel();
+                Ok(Rc::new(TestSession(stopped)) as Rc<dyn ScreenShareSession>)
+            }
+            .boxed_local()
+        }
+    }
+    let stopped = Rc::new(Cell::new(0));
+    let mut dom = VirtualDom::new(|| rsx! {});
+    dom.rebuild_in_place();
+    let handle = dom.in_scope(ScopeId::ROOT, || {
+        let mut handle = ScreenShareHandle::for_test();
+        handle.backend = Rc::new(CancelledStart(stopped.clone()));
+        handle.pending_on_frame.replace(Some(Rc::new(|_| {})));
+        handle.start_selected(ScreenShareSelection::browser_default());
+        handle
+    });
+    for _ in 0..4 {
+        let _ = dom.wait_for_work().now_or_never();
+        dom.render_immediate_to_vec();
+    }
+    assert_eq!(*handle.status.peek(), super::ScreenShareStatus::Idle);
+    assert!(handle.start_control.peek().is_none());
+    assert!(handle.session.peek().is_none());
+    assert_eq!(stopped.get(), 1);
 }

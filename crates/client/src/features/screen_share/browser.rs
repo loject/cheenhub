@@ -104,12 +104,8 @@ impl ScreenShareSession for BrowserScreenShareSession {
         self.lifecycle.take_audio_frames()
     }
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), ScreenShareError>> {
-        let lifecycle = self.lifecycle.clone();
-        async move {
-            lifecycle.stop(BrowserCaptureStopReason::Manual);
-            Ok(())
-        }
-        .boxed_local()
+        self.lifecycle.stop(BrowserCaptureStopReason::Manual);
+        futures_util::future::ready(Ok(())).boxed_local()
     }
 }
 

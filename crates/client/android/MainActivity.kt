@@ -26,7 +26,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.IBinder
 import android.util.Log
 import android.util.Range
@@ -55,8 +54,6 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 typealias BuildConfig = ru.cheenhub.BuildConfig
 
@@ -448,67 +445,62 @@ class MainActivity : WryActivity() {
 
         val cameraManager = getSystemService(CameraManager::class.java)
         val cameraId = selectCamera(cameraManager)
-        val thread = HandlerThread("cheenhub-camera-$captureId").apply { start() }
-        val handler = Handler(thread.looper)
-        val resources = CameraResources(thread, surface)
+        // Camera2 и остановка захвата выполняются на одном looper без ожидания latch.
+        val handler = Handler(mainLooper)
+        val resources = CameraResources(handler, surface)
         captures[captureId] = resources
-        val started = CountDownLatch(1)
-
+        fun fail(error: Throwable) {
+            if (!captures.remove(captureId, resources)) return
+            resources.close()
+            Log.w("CheenHubCapture", "Camera2 capture failed: $captureId", error)
+            if (resources.started) nativeOnCheenHubCaptureEnded(captureId)
+            else nativeOnCheenHubCameraStarted(captureId, error.message ?: "Camera2 capture failed")
+        }
+        val timeout = Runnable { fail(IllegalStateException("Timed out while starting Camera2 capture")) }
+        resources.timeout = timeout
+        handler.postDelayed(timeout, CAPTURE_START_TIMEOUT_SECONDS * 1000)
         try {
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    if (captures[captureId] !== resources) { camera.close(); return }
                     resources.camera = camera
-                    val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                        addTarget(surface)
-                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        selectFpsRange(cameraManager, cameraId, frameRate)?.let {
-                            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
-                        }
-                    }
-                    camera.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
-                        override fun onConfigured(session: CameraCaptureSession) {
-                            resources.session = session
-                            runCatching { session.setRepeatingRequest(request.build(), null, handler) }
-                                .onFailure { resources.startError = it }
-                            started.countDown()
-                        }
-
-                        override fun onConfigureFailed(session: CameraCaptureSession) {
-                            resources.startError = IllegalStateException("Camera2 capture session configuration failed")
-                            started.countDown()
-                        }
-                    }, handler)
+                    runCatching {
+                        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                            addTarget(surface)
+                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                            selectFpsRange(cameraManager, cameraId, frameRate)?.let {
+                                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
+                            }
+                        }.build()
+                        camera.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
+                                if (captures[captureId] !== resources) { session.close(); return }
+                                resources.session = session
+                                runCatching { session.setRepeatingRequest(request, null, handler) }
+                                    .onSuccess {
+                                        handler.removeCallbacks(timeout)
+                                        resources.started = true
+                                        nativeOnCheenHubCameraStarted(captureId, null)
+                                    }.onFailure(::fail)
+                            }
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                session.close()
+                                fail(IllegalStateException("Camera2 capture session configuration failed"))
+                            }
+                        }, handler)
+                    }.onFailure(::fail)
                 }
-
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
-                    resources.startError = IllegalStateException("Camera was disconnected")
-                    started.countDown()
-                    captureEnded(captureId)
+                    fail(IllegalStateException("Camera was disconnected"))
                 }
-
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
-                    resources.startError = IllegalStateException("Camera2 error: $error")
-                    started.countDown()
-                    captureEnded(captureId)
+                    fail(IllegalStateException("Camera2 error: $error"))
                 }
             }, handler)
         } catch (error: Throwable) {
-            captures.remove(captureId)
-            resources.close()
-            throw error
-        }
-
-        if (!started.await(CAPTURE_START_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            captures.remove(captureId)
-            resources.close()
-            throw IllegalStateException("Timed out while starting Camera2 capture")
-        }
-        resources.startError?.let { error ->
-            captures.remove(captureId)
-            resources.close()
-            throw error
+            fail(error)
         }
     }
 
@@ -787,6 +779,8 @@ class MainActivity : WryActivity() {
         data: Intent?,
     )
 
+    private external fun nativeOnCheenHubCameraStarted(captureId: Int, error: String?)
+
     private external fun nativeOnCheenHubCaptureEnded(captureId: Int)
 
     private external fun nativeOnCheenHubPushInstallationResult(
@@ -817,8 +811,15 @@ class MainActivity : WryActivity() {
     private external fun nativeOnCheenHubVoiceAudioFocusChanged(focusChange: Int)
 
     override fun onDestroy() {
-        captures.values.forEach(CaptureResources::close)
-        captures.clear()
+        for ((captureId, capture) in captures.entries.toList()) {
+            if (!captures.remove(captureId, capture)) continue
+            capture.close()
+            if (capture is CameraResources && !capture.started) {
+                nativeOnCheenHubCameraStarted(captureId, "Camera2 activity destroyed")
+            } else {
+                nativeOnCheenHubCaptureEnded(captureId)
+            }
+        }
         releaseVoiceAudio()
         super.onDestroy()
     }
@@ -828,19 +829,20 @@ class MainActivity : WryActivity() {
     }
 
     private class CameraResources(
-        private val thread: HandlerThread,
+        private val handler: Handler,
         private val surface: Surface,
     ) : CaptureResources {
-        @Volatile var camera: CameraDevice? = null
-        @Volatile var session: CameraCaptureSession? = null
-        @Volatile var startError: Throwable? = null
+        var camera: CameraDevice? = null
+        var session: CameraCaptureSession? = null
+        var timeout: Runnable? = null
+        var started = false
 
         override fun close() {
+            timeout?.let(handler::removeCallbacks)
             runCatching { session?.stopRepeating() }
             session?.close()
             camera?.close()
             surface.release()
-            thread.quitSafely()
         }
     }
 

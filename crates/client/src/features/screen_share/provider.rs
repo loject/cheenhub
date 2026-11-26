@@ -82,9 +82,10 @@ impl ScreenShareHandle {
         let message = "Не удалось изменить качество демонстрации. Запусти её повторно.";
         status.set(ScreenShareStatus::Error(message.to_owned()));
         self.toast.warning(message.to_owned());
+        let cleanup = active_session.stop();
         Runtime::current().in_scope(self.provider_scope, || {
             spawn(async move {
-                if let Err(error) = active_session.stop().await {
+                if let Err(error) = cleanup.await {
                     warn!(%error, "failed to stop screen sharing after bitrate update failure");
                 }
             });
@@ -216,7 +217,9 @@ impl ScreenShareHandle {
                 on_warning: Rc::new(move |message| toast.warning(message.to_owned())),
             },
         );
-        let (result_sender, result_receiver) = futures_channel::oneshot::channel();
+        let (result_sender, result_receiver) = futures_channel::oneshot::channel::<
+            Result<Rc<dyn ScreenShareSession>, super::backend::ScreenShareError>,
+        >();
         let result_control = start_control.clone();
 
         debug!("scheduling screen sharing result handler on provider scope");
@@ -225,19 +228,19 @@ impl ScreenShareHandle {
                 let Ok(result) = result_receiver.await else {
                     return;
                 };
-                if result_control.is_cancelled() {
-                    stop_unobserved_session(result).await;
-                    return;
-                }
-
                 match result {
                     Ok(next_session) => {
                         if generation() != start_generation {
-                            if let Err(error) = next_session.stop().await {
-                                warn!(%error, "failed to stop stale screen sharing capture after start");
-                            }
+                            result_control.cancel();
                             return;
                         }
+                        if result_control.is_cancelled() {
+                            pending_start.set(None);
+                            status.set(ScreenShareStatus::Idle);
+                            debug!("discarded stopped screen sharing capture before publication");
+                            return;
+                        }
+                        result_control.disarm();
                         pending_start.set(None);
                         let current_limits = *limits.peek();
                         if current_limits != start_limits {
@@ -254,8 +257,10 @@ impl ScreenShareHandle {
                     }
                     Err(error) => {
                         if generation() != start_generation {
+                            result_control.cancel();
                             return;
                         }
+                        result_control.cancel();
                         pending_start.set(None);
                         let next_status = status_from_error(error.clone());
                         warn!(%error, status = ?next_status, "failed to start screen sharing capture");
@@ -291,45 +296,37 @@ impl ScreenShareHandle {
     /// Stops the active screen sharing session.
     pub(crate) fn stop(&self) {
         self.cancel_picker();
-        if self.status() == ScreenShareStatus::Starting
-            && let Some(control) = self.start_control.peek().clone()
-        {
-            info!(
-                reason = "manual-start-cancel",
-                "cancelling screen sharing startup"
-            );
+        let mut generation = self.generation;
+        let stop_generation = next_generation(&mut generation);
+        let mut pending_start = self.start_control;
+        let pending_control = pending_start.write().take();
+        if let Some(control) = pending_control {
             control.cancel();
+            info!(
+                generation = stop_generation,
+                "cancelled pending screen sharing capture"
+            );
         }
         let mut audio_state = self.audio_state;
         audio_state.set(super::backend::ScreenShareAudioState::Off);
-        let mut generation = self.generation;
-        let stop_generation = next_generation(&mut generation);
-        let Some(active_session) = self.session.peek().clone() else {
-            let mut pending_start = self.start_control;
-            pending_start.set(None);
-            let mut status = self.status;
-            status.set(ScreenShareStatus::Idle);
-            return;
-        };
-
         let mut session = self.session;
+        let active = session.write().take();
         let mut status = self.status;
-        let provider_scope = self.provider_scope;
-        info!("stopping screen sharing capture");
-        debug!("scheduling screen sharing stop task on provider scope");
-        Runtime::current().in_scope(provider_scope, || {
-            spawn(async move {
-                if let Err(error) = active_session.stop().await {
-                    warn!(%error, "failed to stop screen sharing capture cleanly");
-                }
-                if generation() != stop_generation {
-                    return;
-                }
-                session.set(None);
-                status.set(ScreenShareStatus::Idle);
-                info!("screen sharing capture stopped");
+        status.set(ScreenShareStatus::Idle);
+        if let Some(active) = active {
+            let cleanup = active.stop();
+            info!(
+                generation = stop_generation,
+                "stopping screen sharing capture"
+            );
+            Runtime::current().in_scope(self.provider_scope, || {
+                spawn(async move {
+                    if let Err(error) = cleanup.await {
+                        warn!(%error, "failed to stop screen sharing capture cleanly");
+                    }
+                });
             });
-        });
+        }
     }
 
     /// Сообщает UI, что качество выбирается перед системным окном источника.
@@ -366,12 +363,31 @@ async fn deliver_start_result(
         Result<Rc<dyn ScreenShareSession>, super::backend::ScreenShareError>,
     >,
 ) {
-    if start_control.is_cancelled() {
-        stop_unobserved_session(result).await;
+    // Ошибка backend может сама освободить ресурсы и выставить флаг отмены.
+    // Актуальность результата определяет поколение операции в provider.
+    if start_control.is_cancelled()
+        && let Ok(active) = &result
+    {
+        let cleanup = active.stop();
+        let _ = result_sender.send(result);
+        if let Err(error) = cleanup.await {
+            warn!(%error, "failed to release cancelled screen sharing capture");
+        }
         return;
     }
+    if let Ok(active) = &result {
+        let active = active.clone();
+        start_control.register_cleanup(Rc::new(move || {
+            drop(active.stop());
+        }));
+    }
     if let Err(result) = result_sender.send(result) {
-        stop_unobserved_session(result).await;
+        if result.is_ok() {
+            start_control.disarm();
+            stop_unobserved_session(result).await;
+        } else {
+            start_control.cancel();
+        }
     }
 }
 

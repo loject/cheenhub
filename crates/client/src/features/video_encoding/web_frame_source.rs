@@ -58,14 +58,6 @@ impl BrowserVideoFrameReader {
             || video_element_frame_callback_available()
     }
 
-    /// Создает reader для браузерного `MediaStream`.
-    pub(crate) async fn from_stream(
-        track: &MediaStreamTrack,
-        stream: &MediaStream,
-    ) -> Result<Self, VideoEncodingError> {
-        Self::from_stream_cancellable(track, stream, None).await
-    }
-
     /// Создаёт reader, который можно прервать во время запуска HTML fallback.
     pub(crate) async fn from_stream_cancellable(
         track: &MediaStreamTrack,

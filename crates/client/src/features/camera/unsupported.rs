@@ -21,6 +21,7 @@ impl CameraBackend for UnavailableCameraBackend {
             on_frame: _on_frame,
             on_ended: _on_ended,
             on_error: _on_error,
+            start_control: _,
         } = callbacks;
 
         async move { Err(CameraError::new("Камера недоступна.")) }.boxed_local()

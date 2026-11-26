@@ -6,7 +6,7 @@ use super::backend::{
 };
 use crate::features::video_encoding::{
     AndroidSurfaceVideoEncoder, AndroidVideoCaptureSession, AndroidVideoEncodingManager,
-    VideoEncoderConfig, VideoEncodingAcceleratorKind, VideoEncodingManager, VideoFrameEncoder,
+    VideoEncoderConfig, VideoEncodingAcceleratorKind, VideoEncodingManager,
     android_video_capture_bridge,
 };
 use dioxus::logger::tracing::error;
@@ -25,6 +25,23 @@ impl CameraBackend for AndroidCameraBackend {
         Box::pin(async move {
             let preset = config.preset_spec();
             let bridge = android_video_capture_bridge().map_err(CameraError::new)?;
+            if callbacks.start_control.is_cancelled() {
+                return Err(CameraError::new("Запуск камеры отменён."));
+            }
+            bridge
+                .request_camera_permission()
+                .await
+                .map_err(CameraError::new)?;
+            if callbacks.start_control.is_cancelled() {
+                dioxus::prelude::debug!(
+                    "Android camera startup cancelled before encoder allocation"
+                );
+                return Err(CameraError::new("Запуск камеры отменён."));
+            }
+            let lease = bridge.reserve_camera().await.map_err(CameraError::new)?;
+            if callbacks.start_control.is_cancelled() {
+                return Err(CameraError::new("Запуск камеры отменён."));
+            }
             let target = callbacks.on_frame.clone();
             let encoder = AndroidVideoEncodingManager
                 .create_encoder(
@@ -50,21 +67,36 @@ impl CameraBackend for AndroidCameraBackend {
                 )
                 .await
                 .map_err(|e| CameraError::new(e.to_string()))?;
+            let encoder = Rc::new(encoder);
+            if callbacks.start_control.is_cancelled() {
+                return Err(CameraError::new("Запуск камеры отменён."));
+            }
+            let control = callbacks.start_control.clone();
             let capture = bridge
                 .start_camera(
-                    encoder.input_surface(),
+                    lease,
+                    encoder.clone(),
                     preset.width,
                     preset.height,
                     preset.max_fps,
                     callbacks.on_ended,
+                    Box::new(move |capture| {
+                        control.register_cleanup(move || {
+                            drop(capture.stop());
+                        });
+                    }),
                 )
                 .await
                 .map_err(CameraError::new)?;
             let session = Rc::new(AndroidCameraSession {
-                encoder: Rc::new(encoder),
+                encoder,
                 capture,
                 stopped: Rc::new(Cell::new(false)),
             });
+            if callbacks.start_control.is_cancelled() {
+                session.stop().await?;
+                return Err(CameraError::new("Запуск камеры отменён."));
+            }
             session.start_drain();
             Ok(session as Rc<dyn CameraSession>)
         })
@@ -99,11 +131,13 @@ impl CameraSession for AndroidCameraSession {
     }
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), CameraError>> {
         self.stopped.set(true);
-        let capture = self.capture.clone();
-        let encoder = self.encoder.clone();
-        Box::pin(async move {
-            capture.stop().map_err(CameraError::new)?;
-            encoder.close().map_err(|e| CameraError::new(e.to_string()))
-        })
+        let cleanup = self.capture.stop();
+        Box::pin(async move { cleanup.await.map_err(CameraError::new) })
+    }
+}
+
+impl Drop for AndroidCameraSession {
+    fn drop(&mut self) {
+        drop(self.stop());
     }
 }

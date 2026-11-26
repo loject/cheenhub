@@ -7,10 +7,9 @@ use super::backend::{
 };
 use crate::features::video_encoding::{
     AndroidSurfaceVideoEncoder, AndroidVideoCaptureSession, AndroidVideoEncodingManager,
-    VideoEncodingAcceleratorKind, VideoEncodingManager, VideoFrameEncoder,
-    android_video_capture_bridge,
+    VideoEncodingAcceleratorKind, VideoEncodingManager, android_video_capture_bridge,
 };
-use dioxus::logger::tracing::{error, info};
+use dioxus::logger::tracing::{debug, error, info};
 use futures_util::future::LocalBoxFuture;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -37,7 +36,18 @@ impl ScreenShareBackend for AndroidScreenShareBackend {
             let ScreenShareCaptureSource::PlatformDefault { target } = request.source else {
                 unreachable!();
             };
+            let control = callbacks.start_control.clone();
+            let check_start = || {
+                if control.is_cancelled() {
+                    debug!("Android screen capture startup cancelled");
+                    Err(ScreenShareError::new("Запуск демонстрации был отменён."))
+                } else {
+                    Ok(())
+                }
+            };
+            check_start()?;
             let (width, height) = screen_dimensions().await?;
+            check_start()?;
             let mut preset = if let Some(target) = target {
                 let settings = config.preset_for_target(&target).ok_or_else(|| {
                     ScreenShareError::new("Выбранное качество демонстрации недоступно.")
@@ -64,6 +74,16 @@ impl ScreenShareBackend for AndroidScreenShareBackend {
                 "Android screen capture quality selected"
             );
             let bridge = android_video_capture_bridge().map_err(ScreenShareError::new)?;
+            let intent = bridge
+                .request_screen_share_permission()
+                .await
+                .map_err(ScreenShareError::new)?;
+            check_start()?;
+            let lease = bridge
+                .reserve_screen_share()
+                .await
+                .map_err(ScreenShareError::new)?;
+            check_start()?;
             let target = callbacks.on_frame.clone();
             let encoder = AndroidVideoEncodingManager
                 .create_encoder(
@@ -84,18 +104,29 @@ impl ScreenShareBackend for AndroidScreenShareBackend {
                 )
                 .await
                 .map_err(|e| ScreenShareError::new(e.to_string()))?;
+            let encoder = Rc::new(encoder);
+            check_start()?;
+            let capture_control = control.clone();
             let capture = bridge
                 .start_screen_share(
-                    encoder.input_surface(),
+                    lease,
+                    intent,
+                    encoder.clone(),
                     preset.width,
                     preset.height,
                     preset.max_fps,
                     callbacks.on_ended,
+                    Box::new(move |capture| {
+                        capture_control.register_cleanup(Rc::new(move || {
+                            drop(capture.stop());
+                        }));
+                    }),
                 )
                 .await
                 .map_err(ScreenShareError::new)?;
+            check_start()?;
             let session = Rc::new(AndroidScreenShareSession {
-                encoder: Rc::new(encoder),
+                encoder,
                 capture,
                 stopped: Rc::new(Cell::new(false)),
             });
@@ -158,13 +189,13 @@ impl ScreenShareSession for AndroidScreenShareSession {
     }
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), ScreenShareError>> {
         self.stopped.set(true);
-        let capture = self.capture.clone();
-        let encoder = self.encoder.clone();
-        Box::pin(async move {
-            capture.stop().map_err(ScreenShareError::new)?;
-            encoder
-                .close()
-                .map_err(|e| ScreenShareError::new(e.to_string()))
-        })
+        let cleanup = self.capture.stop();
+        Box::pin(async move { cleanup.await.map_err(ScreenShareError::new) })
+    }
+}
+
+impl Drop for AndroidScreenShareSession {
+    fn drop(&mut self) {
+        drop(self.stop());
     }
 }

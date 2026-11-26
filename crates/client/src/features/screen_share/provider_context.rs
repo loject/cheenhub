@@ -29,6 +29,11 @@ pub(crate) fn ScreenShareProvider(children: Element) -> Element {
     let backend = default_backend();
     let start_control = use_signal(|| None);
     register_pending_start_cleanup(start_control);
+    use_drop(move || {
+        if let Some(active) = session.peek().clone() {
+            drop(active.stop());
+        }
+    });
     let limits = use_signal(|| None::<cheenhub_contracts::ServerLimits>);
     let handle = ScreenShareHandle {
         audio_state,

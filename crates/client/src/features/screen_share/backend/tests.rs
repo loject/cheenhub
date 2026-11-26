@@ -243,3 +243,27 @@ fn capture_preserves_source_aspect_within_the_selected_quality() {
         assert_eq!(fitted.bitrate_bps, preset.bitrate_bps);
     }
 }
+
+#[test]
+fn cancellation_releases_all_pending_resources_in_reverse_order() {
+    let control = ScreenShareStartControl::default();
+    let released = Rc::new(std::cell::RefCell::new(Vec::new()));
+    for id in 0..3 {
+        let released = released.clone();
+        control.register_cleanup(Rc::new(move || released.borrow_mut().push(id)));
+    }
+
+    control.cancel();
+    control.cancel();
+
+    assert_eq!(*released.borrow(), vec![2, 1, 0]);
+}
+
+#[test]
+fn published_capture_disarms_pending_cleanup() {
+    let control = ScreenShareStartControl::default();
+    control.register_cleanup(Rc::new(|| panic!("published capture owns resources")));
+
+    control.disarm();
+    control.cancel();
+}

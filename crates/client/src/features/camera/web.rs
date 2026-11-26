@@ -46,7 +46,6 @@ impl CameraBackend for WebCameraBackend {
 struct BrowserCameraSession {
     encoder: BrowserVideoEncoder,
     stream: MediaStream,
-    track: web_sys::MediaStreamTrack,
     frame_reader: BrowserVideoFrameReaderHandle,
     closed: Rc<Cell<bool>>,
     desired_bitrate: Rc<Cell<u32>>,
@@ -58,22 +57,37 @@ impl CameraSession for BrowserCameraSession {
         Ok(())
     }
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), CameraError>> {
-        let encoder = self.encoder.handle();
-        let stream = self.stream.clone();
-        let track = self.track.clone();
-        let frame_reader = self.frame_reader.clone();
-        let closed = self.closed.clone();
-        async move {
-            if closed.replace(true) {
-                return Ok(());
-            }
-            frame_reader.stop();
-            track.stop();
-            stop_media_stream(&stream);
-            encoder.close().map_err(camera_video_encoding_error)?;
+        let result = if self.closed.replace(true) {
             Ok(())
+        } else {
+            stop_media_stream(&self.stream);
+            self.frame_reader.stop();
+            self.encoder.close().map_err(camera_video_encoding_error)
+        };
+        futures_util::future::ready(result).boxed_local()
+    }
+}
+
+impl Drop for BrowserCameraSession {
+    fn drop(&mut self) {
+        drop(self.stop());
+    }
+}
+
+struct PendingCapture(super::backend::CameraStartControl, bool);
+impl Drop for PendingCapture {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.cancel();
         }
-        .boxed_local()
+    }
+}
+
+fn check_start(control: &super::backend::CameraStartControl) -> Result<(), CameraError> {
+    if control.is_cancelled() {
+        Err(CameraError::new("Запуск камеры отменён."))
+    } else {
+        Ok(())
     }
 }
 
@@ -86,7 +100,13 @@ async fn start_browser_session(
     }
     ensure_browser_camera_support()?;
 
+    let control = callbacks.start_control.clone();
+    let mut pending = PendingCapture(control.clone(), false);
+    check_start(&control)?;
     let stream = request_camera_stream(&config).await?;
+    let pending_stream = stream.clone();
+    control.register_cleanup(move || stop_media_stream(&pending_stream));
+    check_start(&control)?;
     let track = match first_video_track(&stream) {
         Ok(track) => track,
         Err(error) => {
@@ -103,6 +123,7 @@ async fn start_browser_session(
         preset.bitrate_bps,
     );
     ensure_video_encoder_available(&stream, encoder_config.clone()).await?;
+    check_start(&control)?;
 
     let output_on_frame = callbacks.on_frame.clone();
     let on_video_frame = Rc::new(move |frame: EncodedVideoFrame| {
@@ -123,7 +144,22 @@ async fn start_browser_session(
             return Err(camera_video_encoding_error(error));
         }
     };
-    let frame_reader = match BrowserVideoFrameReader::from_stream(&track, &stream).await {
+    let pending_encoder = encoder.handle();
+    control.register_cleanup(move || {
+        let _ = pending_encoder.close();
+    });
+    check_start(&control)?;
+    let (cancel_sender, cancel_receiver) = futures_channel::oneshot::channel();
+    control.register_cleanup(move || {
+        let _ = cancel_sender.send(());
+    });
+    let frame_reader = match BrowserVideoFrameReader::from_stream_cancellable(
+        &track,
+        &stream,
+        Some(cancel_receiver),
+    )
+    .await
+    {
         Ok(reader) => reader,
         Err(error) => {
             let _ = encoder.close();
@@ -132,6 +168,9 @@ async fn start_browser_session(
         }
     };
     let frame_reader_handle = frame_reader.handle();
+    check_start(&control)?;
+    control.disarm();
+    pending.1 = true;
 
     let closed = Rc::new(Cell::new(false));
     let desired_bitrate = Rc::new(Cell::new(encoder_config.bitrate_bps));
@@ -148,7 +187,6 @@ async fn start_browser_session(
     Ok(Rc::new(BrowserCameraSession {
         encoder,
         stream,
-        track,
         frame_reader: frame_reader_handle,
         closed,
         desired_bitrate,
@@ -301,7 +339,7 @@ fn camera_video_encoding_error(error: VideoEncodingError) -> CameraError {
 }
 
 fn stop_media_stream(stream: &MediaStream) {
-    let tracks = stream.get_video_tracks();
+    let tracks = stream.get_tracks();
     for i in 0..tracks.length() {
         if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
             track.stop();
