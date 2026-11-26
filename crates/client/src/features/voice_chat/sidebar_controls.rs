@@ -320,7 +320,7 @@ pub(crate) fn SidebarVoiceControls() -> Element {
                         class: leave_button_class,
                         "aria-label": leave_label,
                         onclick: move |_| {
-                            leave_microphone.stop();
+                            leave_microphone.stop_voice_capture();
                             leave_camera.stop();
                             if !leave_target
                                 .as_ref()

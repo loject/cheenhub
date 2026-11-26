@@ -25,11 +25,14 @@ impl VoiceConnectionHandle {
         Some(session_id)
     }
 
-    /// Сбрасывает разрешение отправки медиа после выхода или обрыва транспорта.
+    /// Отзывает разрешение отправки и останавливает локальный захват при завершении медиасессии.
     pub(crate) fn clear_media_session(&self) {
-        self.screen_share.cancel_picker();
         self.pending_eviction.borrow_mut().take();
         let mut media_session = self.media_session;
         media_session.set(None);
+        self.microphone.stop_voice_capture();
+        self.screen_share.stop();
+        self.camera.stop();
+        debug!("revoked local voice media capture");
     }
 }

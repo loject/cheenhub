@@ -334,7 +334,7 @@ pub(crate) fn VoiceControls(target: VoiceRoomTarget) -> Element {
                     class: "voice-control-button group relative flex h-14 w-14 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/80 text-zinc-300 transition-[transform,background-color,border-color,color,box-shadow,opacity] duration-[180ms] hover:-translate-y-0.5 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-200 active:scale-[0.96] disabled:cursor-wait disabled:opacity-60",
                     "aria-label": leave_label,
                     onclick: move |_| {
-                        leave_microphone.stop();
+                        leave_microphone.stop_voice_capture();
                         leave_camera.stop();
                         leave_screen_share.stop();
                         if !leave_direct_call.end_for_target(&leave_target) {

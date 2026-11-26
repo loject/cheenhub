@@ -436,7 +436,7 @@ pub(crate) fn VoiceConnectionProvider(children: Element) -> Element {
                 participant_video.clear();
                 if had_microphone_target {
                     microphone_target_room.set(None);
-                    microphone.stop();
+                    microphone.stop_voice_capture();
                 }
                 if was_paused_by_focus {
                     mic_paused_by_focus.set(false);

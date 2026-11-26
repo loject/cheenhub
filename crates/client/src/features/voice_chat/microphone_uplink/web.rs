@@ -34,8 +34,11 @@ pub(crate) fn restart(
                 warn!(%error, %room_id, "failed to prepare dedicated microphone uplink");
                 if preparation_is_current(preparation_generation)
                     && microphone.operation_generation() == microphone_generation
+                    && voice
+                        .outbound_session_id_for(&server_id, &room_id)
+                        .is_some()
                 {
-                    microphone.stop();
+                    microphone.stop_voice_capture();
                 }
                 return;
             }

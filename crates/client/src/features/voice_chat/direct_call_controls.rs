@@ -298,7 +298,7 @@ pub(crate) fn DirectCallControls(
                     "aria-label": "Завершить звонок",
                     onclick: move |_| {
                         info!(room_id = %leave_target.room_id, "ending direct call from primary control dock");
-                        leave_microphone.stop();
+                        leave_microphone.stop_voice_capture();
                         leave_camera.stop();
                         leave_screen_share.stop();
                         if !leave_direct_call.end_for_target(&leave_target) {

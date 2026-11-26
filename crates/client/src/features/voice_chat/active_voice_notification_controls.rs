@@ -101,7 +101,7 @@ pub(super) fn ActiveVoiceNotificationControls() -> Element {
                             room_id = %target.room_id,
                             "handling Android notification leave action"
                         );
-                        microphone.stop();
+                        microphone.stop_voice_capture();
                         camera.stop();
                         screen_share.stop();
                         if !direct_call.end_for_target(&target) {
