@@ -8,6 +8,7 @@ use super::*;
 
 fn callbacks(warnings: Rc<Cell<u32>>) -> MicrophoneCallbacks {
     MicrophoneCallbacks {
+        start_control: Default::default(),
         on_frame: Rc::new(|_| {}),
         on_level: Rc::new(|_| {}),
         on_error: Rc::new(|_| panic!("DSP failure must not stop capture")),

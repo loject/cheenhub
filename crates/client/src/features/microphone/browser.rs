@@ -2,7 +2,7 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use dioxus::prelude::{info, warn};
@@ -25,11 +25,11 @@ use super::browser_bindings::{AudioEncoder, EncodedAudioChunk};
 use super::browser_capture::{
     first_audio_track, log_selected_audio_track, request_microphone_stream,
 };
-use super::browser_encoding::{
-    close_encoder_lossy, create_encoder, encoder_config, microphone_message_closure,
-};
+use super::browser_encoding::{create_encoder, encoder_config, microphone_message_closure};
 use super::browser_errors::js_error_message;
 use super::browser_worker::{BrowserWorkerUplink, start_worker_uplink};
+mod startup;
+
 use super::browser_worklet::{
     connect_capture_graph, create_audio_context, create_worklet_node, load_worklet_module,
     worklet_chunk_ms, worklet_output_connected,
@@ -51,14 +51,14 @@ impl MicrophoneBackend for BrowserMicrophoneBackend {
 struct BrowserMicrophoneSession {
     encoder: Option<AudioEncoder>,
     context: AudioContext,
-    track: web_sys::MediaStreamTrack,
+    stream: MediaStream,
     source: MediaStreamAudioSourceNode,
     worklet: AudioWorkletNode,
     silent_gain: Option<GainNode>,
     port: Option<MessagePort>,
     uplink: Option<Rc<BrowserWorkerUplink>>,
     capture_released: Rc<Cell<bool>>,
-    cleanup_started: Cell<bool>,
+    cleanup: RefCell<Option<LocalBoxFuture<'static, Result<(), MicrophoneError>>>>,
     _message_closure: Option<Closure<dyn FnMut(MessageEvent)>>,
     _processor_error_closure: Closure<dyn FnMut(JsValue)>,
     _output_closure: Option<Closure<dyn FnMut(EncodedAudioChunk)>>,
@@ -97,31 +97,43 @@ impl MicrophoneSession for BrowserMicrophoneSession {
         if let Some(silent_gain) = &self.silent_gain {
             disconnect_audio_node(silent_gain.as_ref());
         }
-        self.track.stop();
+        stop_media_stream(&self.stream);
+        let encoder = self
+            .encoder
+            .as_ref()
+            .map(|encoder| encoder.close().map_err(microphone_error))
+            .transpose()
+            .map(|_| ());
+        let context = self
+            .context
+            .close()
+            .map(JsFuture::from)
+            .map_err(microphone_error);
+        if let Err(error) = &encoder {
+            warn!(%error, "failed to close microphone encoder");
+        }
+        if let Err(error) = &context {
+            warn!(%error, "failed to close microphone audio context");
+        }
+        self.cleanup.replace(Some(
+            async move {
+                finish_cleanup(encoder, async move {
+                    context?.await.map_err(microphone_error)?;
+                    Ok(())
+                })
+                .await
+            }
+            .boxed_local(),
+        ));
         info!("browser microphone capture stopped immediately");
     }
 
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), MicrophoneError>> {
         self.stop_immediately();
-        if self.cleanup_started.replace(true) {
-            return async { Ok(()) }.boxed_local();
-        }
-
-        let encoder = self.encoder.clone();
-        let context = self.context.clone();
-        async move {
-            let encoder_result = encoder
-                .map(|encoder| encoder.close().map_err(microphone_error))
-                .transpose();
-            finish_cleanup(encoder_result.map(|_| ()), async move {
-                JsFuture::from(context.close().map_err(microphone_error)?)
-                    .await
-                    .map_err(microphone_error)?;
-                Ok(())
-            })
-            .await
-        }
-        .boxed_local()
+        self.cleanup
+            .borrow_mut()
+            .take()
+            .unwrap_or_else(|| futures_util::future::ready(Ok(())).boxed_local())
     }
 
     fn set_bitrate_bps(
@@ -168,105 +180,73 @@ async fn start_browser_session(
     validate_config(&config)?;
     ensure_browser_microphone_support()?;
 
+    let control = callbacks.start_control.clone();
+    let mut pending = startup::PendingCapture::new(control.clone());
+    pending.check()?;
     let context = create_audio_context(config.sample_rate_hz)?;
+    pending.context(&context);
     let sample_rate_hz = context.sample_rate().round().max(1.0) as u32;
     if sample_rate_hz != config.sample_rate_hz {
-        close_context_lossy(&context).await;
         return Err(MicrophoneError::new(format!(
             "Браузер создал аудиоконтекст {sample_rate_hz} Гц вместо необходимых {} Гц.",
             config.sample_rate_hz
         )));
     }
-    if let Err(error) = load_worklet_module(&context).await {
-        close_context_lossy(&context).await;
-        return Err(error);
-    }
-
+    load_worklet_module(&context).await?;
+    pending.check()?;
     let browser_encoder_config = encoder_config(
         sample_rate_hz,
         config.channels,
         config.bitrate_bps,
         config.frame_duration_us,
     );
-    verify_encoder_support(&context, &browser_encoder_config).await?;
-    let stream = request_stream_or_close_context(&context, config.clone()).await?;
-    let track = first_track_or_cleanup(&stream, &context).await?;
-    if let Err(error) =
-        super::browser_capture::verify_noise_suppression(&track, config.browser_denoise_enabled)
-    {
-        stop_media_stream(&stream);
-        close_context_lossy(&context).await;
-        return Err(error);
-    }
+    verify_encoder_support(&browser_encoder_config).await?;
+    pending.check()?;
+    let stream = request_microphone_stream(config.clone(), &control).await?;
+    pending.stream(&stream);
+    pending.check()?;
+    let track = first_audio_track(&stream)?;
+    super::browser_capture::verify_noise_suppression(&track, config.browser_denoise_enabled)?;
     log_selected_audio_track(&track, config.device_id.as_deref());
-
-    let source = match context.create_media_stream_source(&stream) {
-        Ok(source) => source,
-        Err(error) => {
-            stop_media_stream(&stream);
-            close_context_lossy(&context).await;
-            return Err(microphone_error(error));
-        }
-    };
-    let worklet = match create_worklet_node(&context, sample_rate_hz, config.frame_duration_us) {
-        Ok(worklet) => worklet,
-        Err(error) => {
-            stop_media_stream(&stream);
-            close_context_lossy(&context).await;
-            return Err(error);
-        }
-    };
-    let silent_gain = match create_silent_gain(&context) {
-        Ok(silent_gain) => silent_gain,
-        Err(error) => {
-            stop_media_stream(&stream);
-            close_context_lossy(&context).await;
-            return Err(error);
-        }
-    };
+    let source = context
+        .create_media_stream_source(&stream)
+        .map_err(microphone_error)?;
+    let worklet = create_worklet_node(&context, sample_rate_hz, config.frame_duration_us)?;
+    let silent_gain = create_silent_gain(&context)?;
     let capture_released = Rc::new(Cell::new(false));
-    let port = match worklet.port() {
-        Ok(port) => port,
-        Err(error) => {
-            stop_media_stream(&stream);
-            close_context_lossy(&context).await;
-            return Err(microphone_error(error));
-        }
-    };
+    let port = worklet.port().map_err(microphone_error)?;
+    pending.graph(
+        &source,
+        &worklet,
+        silent_gain.as_ref(),
+        &port,
+        capture_released.clone(),
+    );
     let worker_config = callbacks.uplink.clone();
+    let processor_on_error = callbacks.on_error.clone();
     let input_gain = Rc::new(Cell::new(config.input_gain));
     let (encoder, uplink, retained_port, message_closure, output_closure, encoder_error_closure) =
         if let Some(worker_config) = worker_config {
-            let worker = match start_worker_uplink(
-                port.clone(),
-                &callbacks,
-                &config,
-                worker_config,
-                sample_rate_hz,
-            )
-            .await
-            {
-                Ok(worker) => Rc::new(worker),
-                Err(error) => {
-                    stop_media_stream(&stream);
-                    close_context_lossy(&context).await;
-                    return Err(error);
-                }
-            };
+            let worker = Rc::new(
+                start_worker_uplink(
+                    port.clone(),
+                    &callbacks,
+                    &config,
+                    worker_config,
+                    sample_rate_hz,
+                )
+                .await?,
+            );
+            pending.check()?;
             (None, Some(worker), None, None, None, None)
         } else {
-            let browser_encoder = match create_encoder(
+            let browser_encoder = create_encoder(
                 &browser_encoder_config,
                 &config,
                 callbacks.on_frame.clone(),
-            ) {
-                Ok(encoder) => encoder,
-                Err(error) => {
-                    stop_media_stream(&stream);
-                    close_context_lossy(&context).await;
-                    return Err(error);
-                }
-            };
+                callbacks.on_error.clone(),
+            )?;
+            pending.encoder(&browser_encoder.encoder);
             let message_closure = microphone_message_closure(
                 browser_encoder.encoder.clone(),
                 callbacks,
@@ -289,35 +269,18 @@ async fn start_browser_session(
         };
 
     let processor_error_closure = Closure::wrap(Box::new(move |error: JsValue| {
-        warn!(
-            error = %js_error_message(error),
-            "microphone audio worklet processor failed"
-        );
+        let message = js_error_message(error);
+        warn!(error = %message, "microphone audio worklet processor failed");
+        processor_on_error(MicrophoneError::new(message));
     }) as Box<dyn FnMut(JsValue)>);
     worklet.set_onprocessorerror(Some(processor_error_closure.as_ref().unchecked_ref()));
 
-    if let Err(error) = connect_capture_graph(&source, &worklet, silent_gain.as_ref(), &context) {
-        stop_media_stream(&stream);
-        if let Some(encoder) = &encoder {
-            close_encoder_lossy(encoder);
-        }
-        if let Some(uplink) = &uplink {
-            uplink.stop();
-        }
-        close_context_lossy(&context).await;
-        return Err(error);
-    }
-    if let Err(error) = JsFuture::from(context.resume().map_err(microphone_error)?).await {
-        stop_media_stream(&stream);
-        if let Some(encoder) = &encoder {
-            close_encoder_lossy(encoder);
-        }
-        if let Some(uplink) = &uplink {
-            uplink.stop();
-        }
-        close_context_lossy(&context).await;
-        return Err(microphone_error(error));
-    }
+    pending.check()?;
+    connect_capture_graph(&source, &worklet, silent_gain.as_ref(), &context)?;
+    JsFuture::from(context.resume().map_err(microphone_error)?)
+        .await
+        .map_err(microphone_error)?;
+    pending.check()?;
 
     info!(
         sample_rate_hz,
@@ -337,18 +300,19 @@ async fn start_browser_session(
             super::denoise::DenoiseMode::Off
         },
     );
+    pending.transfer();
     Ok(Rc::new(BrowserMicrophoneSession {
         denoise_control,
         encoder,
         context,
-        track,
+        stream,
         source,
         worklet,
         silent_gain,
         port: retained_port,
         uplink,
         capture_released,
-        cleanup_started: Cell::new(false),
+        cleanup: RefCell::new(None),
         _message_closure: message_closure,
         _processor_error_closure: processor_error_closure,
         _output_closure: output_closure,
@@ -383,58 +347,20 @@ fn validate_config(config: &MicrophoneConfig) -> Result<(), MicrophoneError> {
     Ok(())
 }
 
-async fn verify_encoder_support(
-    context: &AudioContext,
-    encoder_config: &JsValue,
-) -> Result<(), MicrophoneError> {
-    let support = match JsFuture::from(AudioEncoder::is_config_supported(encoder_config)).await {
-        Ok(support) => support,
-        Err(error) => {
-            close_context_lossy(context).await;
-            return Err(microphone_error(error));
-        }
-    };
-    let supported = match Reflect::get(&support, &JsValue::from_str("supported")) {
-        Ok(supported) => supported.as_bool().unwrap_or(false),
-        Err(error) => {
-            close_context_lossy(context).await;
-            return Err(microphone_error(error));
-        }
-    };
+async fn verify_encoder_support(encoder_config: &JsValue) -> Result<(), MicrophoneError> {
+    let support = JsFuture::from(AudioEncoder::is_config_supported(encoder_config))
+        .await
+        .map_err(microphone_error)?;
+    let supported = Reflect::get(&support, &JsValue::from_str("supported"))
+        .map_err(microphone_error)?
+        .as_bool()
+        .unwrap_or(false);
     if !supported {
-        close_context_lossy(context).await;
         return Err(MicrophoneError::new(
             "Браузер не поддерживает кодирование микрофона в Opus.",
         ));
     }
     Ok(())
-}
-
-async fn request_stream_or_close_context(
-    context: &AudioContext,
-    config: MicrophoneConfig,
-) -> Result<MediaStream, MicrophoneError> {
-    match request_microphone_stream(config).await {
-        Ok(stream) => Ok(stream),
-        Err(error) => {
-            close_context_lossy(context).await;
-            Err(error)
-        }
-    }
-}
-
-async fn first_track_or_cleanup(
-    stream: &MediaStream,
-    context: &AudioContext,
-) -> Result<web_sys::MediaStreamTrack, MicrophoneError> {
-    match first_audio_track(stream) {
-        Ok(track) => Ok(track),
-        Err(error) => {
-            stop_media_stream(stream);
-            close_context_lossy(context).await;
-            Err(error)
-        }
-    }
 }
 
 fn ensure_browser_microphone_support() -> Result<(), MicrophoneError> {
@@ -466,17 +392,11 @@ fn global_constructor_available(name: &str) -> bool {
 }
 
 fn stop_media_stream(stream: &MediaStream) {
-    let tracks = stream.get_audio_tracks();
+    let tracks = stream.get_tracks();
     for i in 0..tracks.length() {
         if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
             track.stop();
         }
-    }
-}
-
-async fn close_context_lossy(context: &AudioContext) {
-    if let Ok(promise) = context.close() {
-        let _ = JsFuture::from(promise).await;
     }
 }
 

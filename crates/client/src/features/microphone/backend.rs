@@ -1,6 +1,9 @@
 //! Microphone backend contracts.
 
 use std::fmt;
+
+mod start_control;
+pub(crate) use start_control::MicrophoneStartControl;
 use std::rc::Rc;
 
 use futures_util::future::LocalBoxFuture;
@@ -150,6 +153,8 @@ pub(crate) struct MicrophoneCallbacks {
     pub(crate) on_warning: MicrophoneWarningCallback,
     /// Отдельный uplink, который browser backend должен запустить вместо on_frame path.
     pub(crate) uplink: Option<MicrophoneUplinkConfig>,
+    /// Отмена ресурсов незавершённого запуска.
+    pub(crate) start_control: MicrophoneStartControl,
 }
 
 /// One encoded microphone frame.

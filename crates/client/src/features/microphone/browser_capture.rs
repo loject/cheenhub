@@ -17,6 +17,7 @@ use super::browser_worklet::browser_media_diagnostics_enabled;
 
 pub(super) async fn request_microphone_stream(
     config: MicrophoneConfig,
+    control: &super::backend::MicrophoneStartControl,
 ) -> Result<MediaStream, MicrophoneError> {
     let requested_device_id = config.device_id.clone();
     let window = window().ok_or_else(|| MicrophoneError::new("Окно браузера недоступно."))?;
@@ -40,6 +41,9 @@ pub(super) async fn request_microphone_stream(
                 requested_device = requested_device_id.as_deref().map(device_log_key),
                 "preferred microphone input device unavailable; falling back to default input"
             );
+            if control.is_cancelled() {
+                return Err(MicrophoneError::new("Запуск микрофона отменён."));
+            }
             return request_default_microphone_stream(&media_devices, config).await;
         }
         Err(error) => return Err(microphone_error(error)),

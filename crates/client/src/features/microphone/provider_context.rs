@@ -25,6 +25,15 @@ pub(crate) fn MicrophoneProvider(children: Element) -> Element {
     let level_active = use_signal(|| false);
     let session = use_signal(|| None::<Rc<dyn MicrophoneSession>>);
     let generation = use_signal(|| 0);
+    let start_control: Signal<Option<super::backend::MicrophoneStartControl>> = use_signal(|| None);
+    use_drop(move || {
+        if let Some(control) = start_control.peek().clone() {
+            control.cancel();
+        }
+        if let Some(active) = session.peek().clone() {
+            drop(active.stop());
+        }
+    });
     let stored_input_device = storage::load_input_device();
     let selected_input_device_id = use_signal({
         let stored_input_device = stored_input_device.clone();
@@ -92,6 +101,7 @@ pub(crate) fn MicrophoneProvider(children: Element) -> Element {
         level_active,
         session,
         generation,
+        start_control,
         selected_input_device_id,
         input_volume_percent,
         activation_mode,
@@ -117,6 +127,8 @@ pub(crate) fn MicrophoneProvider(children: Element) -> Element {
         level,
         level_active,
         generation,
+        start_control,
+        session,
         commands: commands.tx(),
         selected_input_device_id,
         selected_input_device_label,

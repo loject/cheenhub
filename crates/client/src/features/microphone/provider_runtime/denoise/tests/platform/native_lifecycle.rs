@@ -110,6 +110,7 @@ fn RuntimeProbe() -> Element {
             status: Signal::new(MicrophoneStatus::Live),
             session: Signal::new(Some(session)),
             generation: handle.generation,
+            start_control: handle.start_control,
             level: handle.level,
             level_active: handle.level_active,
             selected_input_device_id: handle.selected_input_device_id,

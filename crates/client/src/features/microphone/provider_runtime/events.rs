@@ -46,6 +46,7 @@ pub(in crate::features::microphone) fn microphone_callbacks(
             let _ = warning_events.unbounded_send(MicrophoneCallbackEvent::Warning(message));
         }),
         uplink,
+        start_control: Default::default(),
     }
 }
 
@@ -58,7 +59,6 @@ fn spawn_microphone_callback_relay(
     spawn(async move {
         let mut level = runtime.level;
         let mut level_active = runtime.level_active;
-        let mut status = runtime.status;
         let toast = runtime.toast;
         let emission = Rc::new(RefCell::new(None::<LevelEmissionState>));
         while let Some(event) = receiver.next().await {
@@ -87,8 +87,19 @@ fn spawn_microphone_callback_relay(
                 }
                 MicrophoneCallbackEvent::Error(error) => {
                     warn!(%error, "active microphone backend failed");
-                    status.set(status_from_error(error));
-                    reset_level(&mut level, &mut level_active);
+                    super::next_generation(&mut runtime.generation);
+                    super::denoise::cancel(&runtime);
+                    let active = runtime.session.peek().clone();
+                    super::stop_session_immediately(active.as_ref());
+                    super::clear_failed_capture(&runtime, status_from_error(error));
+                    if let Some(active) = active {
+                        let cleanup = active.stop();
+                        spawn(async move {
+                            if let Err(error) = cleanup.await {
+                                warn!(%error, "failed to clean up failed microphone capture");
+                            }
+                        });
+                    }
                 }
                 MicrophoneCallbackEvent::Warning(message) => {
                     if !runtime.denoise_runtime.failed() {
@@ -146,13 +157,6 @@ fn should_emit_level(
         active: next_level.active,
     });
     true
-}
-
-fn reset_level(level: &mut Signal<MicrophoneLevel>, active: &mut Signal<bool>) {
-    if *active.peek() {
-        active.set(false);
-    }
-    level.set(super::default_level());
 }
 
 pub(in crate::features::microphone) fn status_from_error(

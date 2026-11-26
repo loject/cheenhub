@@ -67,31 +67,43 @@ pub(crate) async fn request_microphone_permission() -> AudioInputDevicesResult {
         return unavailable_input_devices();
     };
 
-    match JsFuture::from(promise).await {
-        Ok(stream_value) => {
-            if let Ok(stream) = stream_value.dyn_into::<MediaStream>() {
-                let tracks = stream.get_audio_tracks();
-                for i in 0..tracks.length() {
-                    if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
-                        track.stop();
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    // Запрос разрешения нельзя отменить уничтожением компонента настроек.
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = async {
+            match JsFuture::from(promise).await {
+                Ok(stream_value) => {
+                    if let Ok(stream) = stream_value.dyn_into::<MediaStream>() {
+                        let tracks = stream.get_tracks();
+                        for i in 0..tracks.length() {
+                            if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>()
+                            {
+                                track.stop();
+                            }
+                        }
+                    }
+                    enumerate_audio_input_devices().await
+                }
+                Err(error) => {
+                    if is_permission_denied_error(&error) {
+                        AudioInputDevicesResult {
+                            devices: None,
+                            system_managed: false,
+                            permission_required: false,
+                            permission_denied: true,
+                        }
+                    } else {
+                        unavailable_input_devices()
                     }
                 }
             }
-            enumerate_audio_input_devices().await
         }
-        Err(error) => {
-            if is_permission_denied_error(&error) {
-                AudioInputDevicesResult {
-                    devices: None,
-                    system_managed: false,
-                    permission_required: false,
-                    permission_denied: true,
-                }
-            } else {
-                unavailable_input_devices()
-            }
-        }
-    }
+        .await;
+        let _ = sender.send(result);
+    });
+    receiver
+        .await
+        .unwrap_or_else(|_| unavailable_input_devices())
 }
 
 fn available_input_devices(

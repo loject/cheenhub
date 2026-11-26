@@ -53,27 +53,29 @@ impl MicrophoneBackend for AndroidMicrophoneBackend {
                     ));
                 }
             }
+            if callbacks.start_control.is_cancelled() {
+                return Err(MicrophoneError::new("Запуск микрофона отменён."));
+            }
             bridge
                 .start_foreground_service(ForegroundServiceKind::Microphone)
                 .map_err(android_error)?;
+            let foreground = Rc::new(ForegroundCapture(Cell::new(false)));
+            let pending = foreground.clone();
+            callbacks
+                .start_control
+                .register_cleanup(move || pending.release());
             let backend = CpalMicrophoneBackend;
             match backend.start(config, callbacks).await {
                 Ok(session) => {
                     info!("Android microphone foreground ownership acquired");
                     Ok(Rc::new(AndroidMicrophoneSession {
                         inner: session,
+                        foreground,
                         stopped: Cell::new(false),
                     }) as Rc<dyn MicrophoneSession>)
                 }
                 Err(error) => {
-                    if let Err(stop_error) =
-                        bridge.stop_foreground_service(ForegroundServiceKind::Microphone)
-                    {
-                        warn!(
-                            error = %stop_error,
-                            "failed to release Android microphone foreground ownership after capture startup failure"
-                        );
-                    }
+                    foreground.release();
                     Err(error)
                 }
             }
@@ -82,17 +84,14 @@ impl MicrophoneBackend for AndroidMicrophoneBackend {
     }
 }
 
-struct AndroidMicrophoneSession {
-    inner: Rc<dyn MicrophoneSession>,
-    stopped: Cell<bool>,
-}
+// Один владелец счётчика foreground service на попытку запуска и её сессию.
+struct ForegroundCapture(Cell<bool>);
 
-impl MicrophoneSession for AndroidMicrophoneSession {
-    fn stop_immediately(&self) {
-        if self.stopped.replace(true) {
+impl ForegroundCapture {
+    fn release(&self) {
+        if self.0.replace(true) {
             return;
         }
-        self.inner.stop_immediately();
         match android_bridge().map_err(android_error).and_then(|bridge| {
             bridge
                 .stop_foreground_service(ForegroundServiceKind::Microphone)
@@ -103,6 +102,28 @@ impl MicrophoneSession for AndroidMicrophoneSession {
                 warn!(%error, "failed to release Android microphone foreground ownership")
             }
         }
+    }
+}
+
+impl Drop for ForegroundCapture {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+struct AndroidMicrophoneSession {
+    inner: Rc<dyn MicrophoneSession>,
+    foreground: Rc<ForegroundCapture>,
+    stopped: Cell<bool>,
+}
+
+impl MicrophoneSession for AndroidMicrophoneSession {
+    fn stop_immediately(&self) {
+        if self.stopped.replace(true) {
+            return;
+        }
+        self.inner.stop_immediately();
+        self.foreground.release();
     }
 
     fn stop(&self) -> futures_util::future::LocalBoxFuture<'static, Result<(), MicrophoneError>> {

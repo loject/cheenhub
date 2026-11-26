@@ -94,6 +94,7 @@ fn check_bitrate_changed_during_start(restart: bool) {
             level: handle.level,
             level_active: handle.level_active,
             generation: handle.generation,
+            start_control: handle.start_control,
             selected_input_device_id: handle.selected_input_device_id,
             input_volume_percent: handle.input_volume_percent,
             recording_generation: handle.recording_generation.clone(),

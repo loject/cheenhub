@@ -19,6 +19,8 @@ use super::backend::{
 use super::browser_errors::js_error_message;
 
 mod control;
+mod startup_message;
+use startup_message::start_message;
 
 const MICROPHONE_UPLINK_WORKER_URL: &str = "/audio/microphone-uplink-worker.js?v=19";
 const MICROPHONE_WORKER_WASM_BINDGEN_URL: &str = "/workers/microphone/microphone_worker.js?v=11";
@@ -29,6 +31,7 @@ type WorkerReadySender = Rc<RefCell<Option<oneshot::Sender<Result<(), String>>>>
 
 pub(super) struct BrowserWorkerUplink {
     worker: Worker,
+    stopped: Rc<std::cell::Cell<bool>>,
     denoise_control: control::DenoiseControl,
     _message_closure: Closure<dyn FnMut(MessageEvent)>,
     _error_closure: Closure<dyn FnMut(ErrorEvent)>,
@@ -36,6 +39,9 @@ pub(super) struct BrowserWorkerUplink {
 
 impl BrowserWorkerUplink {
     pub(super) fn stop(&self) {
+        if self.stopped.replace(true) {
+            return;
+        }
         let stop = Object::new();
         if set_property(&stop, "kind", JsValue::from_str("stop")).is_ok() {
             let _ = self.worker.post_message(stop.as_ref());
@@ -131,6 +137,21 @@ pub(super) async fn start_worker_uplink(
     let worker = module_worker(MICROPHONE_UPLINK_WORKER_URL)?;
     let (ready_sender, ready_receiver) = oneshot::channel::<Result<(), String>>();
     let ready_sender = Rc::new(RefCell::new(Some(ready_sender)));
+    let stopped = Rc::new(std::cell::Cell::new(false));
+    let pending_worker = worker.clone();
+    let pending_stopped = stopped.clone();
+    let pending_ready = ready_sender.clone();
+    callbacks.start_control.register_cleanup(move || {
+        if !pending_stopped.replace(true) {
+            detach_worker_callbacks_and_terminate(&pending_worker);
+        }
+        if let Some(sender) = pending_ready.borrow_mut().take() {
+            let _ = sender.send(Err("Запуск микрофона отменён.".into()));
+        }
+    });
+    if callbacks.start_control.is_cancelled() {
+        return Err(MicrophoneError::new("Запуск микрофона отменён."));
+    }
     let message_ready = ready_sender.clone();
     let on_level = callbacks.on_level.clone();
     let on_error = callbacks.on_error.clone();
@@ -198,17 +219,23 @@ pub(super) async fn start_worker_uplink(
     match ready {
         Either::Left((Ok(Ok(())), _)) => {}
         Either::Left((Ok(Err(message)), _)) => {
-            detach_worker_callbacks_and_terminate(&worker);
+            if !stopped.replace(true) {
+                detach_worker_callbacks_and_terminate(&worker);
+            }
             return Err(MicrophoneError::new(message));
         }
         Either::Left((Err(_), _)) => {
-            detach_worker_callbacks_and_terminate(&worker);
+            if !stopped.replace(true) {
+                detach_worker_callbacks_and_terminate(&worker);
+            }
             return Err(MicrophoneError::new(
                 "Dedicated Worker микрофона завершился до готовности.",
             ));
         }
         Either::Right(((), _)) => {
-            detach_worker_callbacks_and_terminate(&worker);
+            if !stopped.replace(true) {
+                detach_worker_callbacks_and_terminate(&worker);
+            }
             return Err(MicrophoneError::new(
                 "Dedicated Worker микрофона не запустился вовремя.",
             ));
@@ -218,6 +245,7 @@ pub(super) async fn start_worker_uplink(
     info!(sample_rate_hz, "microphone uplink worker ready");
     Ok(BrowserWorkerUplink {
         worker,
+        stopped,
         denoise_control,
         _message_closure: message_closure,
         _error_closure: error_closure,
@@ -234,145 +262,6 @@ fn module_worker(url: &str) -> Result<Worker, MicrophoneError> {
     let options = WorkerOptions::new();
     options.set_type(WorkerType::Module);
     Worker::new_with_options(url, &options).map_err(microphone_error)
-}
-
-fn start_message(
-    port: &MessagePort,
-    config: &MicrophoneConfig,
-    uplink: MicrophoneUplinkConfig,
-    sample_rate_hz: u32,
-) -> Result<Object, MicrophoneError> {
-    let message = Object::new();
-    set_property(&message, "kind", JsValue::from_str("start"))?;
-    set_property(&message, "workletPort", JsValue::from(port.clone()))?;
-    set_property(
-        &message,
-        "wasmBindgenUrl",
-        JsValue::from_str(MICROPHONE_WORKER_WASM_BINDGEN_URL),
-    )?;
-    set_property(
-        &message,
-        "wasmUrl",
-        JsValue::from_str(MICROPHONE_WORKER_WASM_URL),
-    )?;
-    set_property(
-        &message,
-        "realtimeUrl",
-        JsValue::from_str(&uplink.realtime_url),
-    )?;
-    set_property(
-        &message,
-        "realtimeWebsocketUrl",
-        JsValue::from_str(&uplink.realtime_websocket_url),
-    )?;
-    set_property(
-        &message,
-        "realtimeCertSha256",
-        uplink
-            .realtime_cert_sha256
-            .as_deref()
-            .map(JsValue::from_str)
-            .unwrap_or(JsValue::NULL),
-    )?;
-    set_property(
-        &message,
-        "accessToken",
-        JsValue::from_str(&uplink.access_token),
-    )?;
-    set_property(&message, "uplinkGrant", JsValue::from_str(&uplink.grant))?;
-    set_property(&message, "roomId", JsValue::from_str(&uplink.room_id))?;
-    set_property(
-        &message,
-        "senderSessionId",
-        JsValue::from_str(&uplink.sender_session_id),
-    )?;
-    set_property(
-        &message,
-        "denoiseEnabled",
-        JsValue::from_bool(config.denoise_enabled),
-    )?;
-    set_property(
-        &message,
-        "sampleRateHz",
-        JsValue::from_f64(f64::from(sample_rate_hz)),
-    )?;
-    set_property(
-        &message,
-        "frameDurationUs",
-        JsValue::from_f64(f64::from(config.frame_duration_us)),
-    )?;
-    set_property(
-        &message,
-        "diagnosticsEnabled",
-        JsValue::from_bool(cfg!(feature = "browser-media-diagnostics")),
-    )?;
-    set_property(
-        &message,
-        "channels",
-        JsValue::from_f64(f64::from(config.channels)),
-    )?;
-    set_property(
-        &message,
-        "bitrateBps",
-        JsValue::from_f64(f64::from(config.bitrate_bps)),
-    )?;
-    set_property(
-        &message,
-        "activationMode",
-        JsValue::from_str(match config.activation_mode {
-            MicrophoneActivationMode::AlwaysActive => "always_active",
-            MicrophoneActivationMode::VoiceActivated => "voice_activated",
-            MicrophoneActivationMode::PushToTalk => {
-                dioxus::prelude::warn!(
-                    key_code = config.push_to_talk_key.code(),
-                    recording = !config
-                        .recording_generation
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                        .is_multiple_of(2),
-                    "browser rejected global push-to-talk configuration"
-                );
-                return Err(MicrophoneError::new(
-                    "Глобальный Push-to-talk недоступен в браузере.",
-                ));
-            }
-        }),
-    )?;
-    set_property(
-        &message,
-        "neuralThreshold",
-        JsValue::from_f64(f64::from(config.neural_vad_threshold)),
-    )?;
-    set_property(
-        &message,
-        "denoiseRevision",
-        JsValue::from_f64(
-            config
-                .denoise_enabled_live
-                .as_ref()
-                .map_or(0, |runtime| runtime.snapshot()) as f64,
-        ),
-    )?;
-    set_property(
-        &message,
-        "vadThreshold",
-        JsValue::from_f64(f64::from(config.vad_threshold)),
-    )?;
-    set_property(
-        &message,
-        "vadActivationDelayUs",
-        JsValue::from_f64(f64::from(config.vad_activation_delay_us)),
-    )?;
-    set_property(
-        &message,
-        "vadReleaseDelayUs",
-        JsValue::from_f64(f64::from(config.vad_release_delay_us)),
-    )?;
-    set_property(
-        &message,
-        "inputGain",
-        JsValue::from_f64(f64::from(config.input_gain)),
-    )?;
-    Ok(message)
 }
 
 fn handle_worker_message(

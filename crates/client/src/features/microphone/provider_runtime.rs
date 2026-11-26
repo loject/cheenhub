@@ -11,12 +11,14 @@ use super::backend::{
     MicrophoneSession, MicrophoneStatus, MicrophoneUplinkConfig,
 };
 use super::provider::{ActiveCapture, MicrophoneCommand};
-use super::storage;
 use crate::features::toast::ToastHandle;
 
 mod bitrate;
 mod denoise;
+mod device_persistence;
 mod events;
+mod startup;
+pub(super) use device_persistence::persist_input_device;
 #[cfg(test)]
 mod tests;
 pub(super) use events::{microphone_callbacks, status_from_error};
@@ -29,6 +31,7 @@ pub(super) struct MicrophoneRuntime {
     pub(super) level_active: Signal<bool>,
     pub(super) session: Signal<Option<Rc<dyn MicrophoneSession>>>,
     pub(super) generation: Signal<u64>,
+    pub(super) start_control: Signal<Option<super::backend::MicrophoneStartControl>>,
     pub(super) selected_input_device_id: Signal<Option<String>>,
     pub(super) input_volume_percent: Signal<u32>,
     /// Сохраняемая клавиша глобальной активации микрофона.
@@ -157,13 +160,16 @@ fn start_capture(
     let config = capture_config(&runtime);
 
     spawn(async move {
+        if !operation_is_current(&runtime, operation_generation) {
+            return;
+        }
         let callbacks = microphone_callbacks(
             on_frame.clone(),
             runtime.clone(),
             operation_generation,
             uplink.clone(),
         );
-        match runtime.backend.start(config, callbacks).await {
+        match startup::start(&runtime, config, callbacks).await {
             Ok(next_session) => {
                 if !operation_is_current(&runtime, operation_generation) {
                     next_session.stop_immediately();
@@ -187,7 +193,9 @@ fn start_capture(
                     }
                     let next_status = status_from_error(error.clone());
                     warn!(%error, input_gain, "failed to apply current microphone input gain after start");
-                    clear_failed_capture(&runtime, next_status);
+                    if operation_is_current(&runtime, operation_generation) {
+                        clear_failed_capture(&runtime, next_status);
+                    }
                     return;
                 }
                 if let Err(error) =
@@ -208,6 +216,7 @@ fn start_capture(
                 let mut active_capture = runtime.active_capture;
                 let mut active_on_frame = runtime.active_on_frame;
                 let mut active_uplink = runtime.active_uplink;
+                startup::publish(&runtime);
                 session.set(Some(next_session));
                 status.set(MicrophoneStatus::Live);
                 active_capture.set(capture);
@@ -218,6 +227,7 @@ fn start_capture(
                 if !operation_is_current(&runtime, operation_generation) {
                     return;
                 }
+                startup::cancel(&runtime);
                 let next_status = status_from_error(error.clone());
                 warn!(%error, status = ?next_status, "failed to start microphone capture");
                 clear_failed_capture(&runtime, next_status);
@@ -260,7 +270,7 @@ fn restart_capture(
             operation_generation,
             uplink.clone(),
         );
-        match runtime.backend.start(config, callbacks).await {
+        match startup::start(&runtime, config, callbacks).await {
             Ok(next_session) => {
                 if !operation_is_current(&runtime, operation_generation) {
                     next_session.stop_immediately();
@@ -284,7 +294,9 @@ fn restart_capture(
                     }
                     let next_status = status_from_error(error.clone());
                     warn!(%error, input_gain, "failed to apply current microphone input gain after restart");
-                    clear_failed_capture(&runtime, next_status);
+                    if operation_is_current(&runtime, operation_generation) {
+                        clear_failed_capture(&runtime, next_status);
+                    }
                     return;
                 }
                 if let Err(error) =
@@ -305,6 +317,7 @@ fn restart_capture(
                 let mut active_capture = runtime.active_capture;
                 let mut active_on_frame = runtime.active_on_frame;
                 let mut active_uplink = runtime.active_uplink;
+                startup::publish(&runtime);
                 session.set(Some(next_session));
                 status.set(MicrophoneStatus::Live);
                 active_capture.set(capture);
@@ -315,6 +328,7 @@ fn restart_capture(
                 if !operation_is_current(&runtime, operation_generation) {
                     return;
                 }
+                startup::cancel(&runtime);
                 let next_status = status_from_error(error.clone());
                 warn!(%error, status = ?next_status, "failed to restart microphone capture");
                 clear_failed_capture(&runtime, next_status);
@@ -324,6 +338,7 @@ fn restart_capture(
 }
 
 fn stop_capture(runtime: MicrophoneRuntime) {
+    startup::cancel(&runtime);
     let active_session = runtime.session.peek().clone();
     stop_session_immediately(active_session.as_ref());
     let mut session = runtime.session;
@@ -379,6 +394,7 @@ fn prepare_capture_state(
 }
 
 fn clear_failed_capture(runtime: &MicrophoneRuntime, next_status: MicrophoneStatus) {
+    startup::cancel(runtime);
     let mut session = runtime.session;
     let mut level = runtime.level;
     let mut level_active = runtime.level_active;
@@ -460,25 +476,6 @@ pub(super) fn gain_from_percent(volume_percent: u32) -> f32 {
 
 pub(super) fn threshold_from_percent(threshold_percent: u32) -> f32 {
     threshold_percent.min(100) as f32 / 1000.0
-}
-
-pub(super) fn persist_input_device(device_id: Option<&str>, label: Option<&str>) {
-    match device_id {
-        Some(device_id) if !device_id.is_empty() => {
-            storage::save_input_device(device_id, label);
-            info!(
-                has_device = true,
-                "persisted microphone input device preference"
-            );
-        }
-        _ => {
-            storage::clear_input_device_id();
-            info!(
-                has_device = false,
-                "cleared microphone input device preference"
-            );
-        }
-    }
 }
 
 /// Ограничивает ожидание смены денойзера через платформенный async runtime.

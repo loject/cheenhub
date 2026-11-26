@@ -145,3 +145,73 @@ fn session_input_gain_update_keeps_capture_running() {
     assert_eq!(input_gain.get(), 1.75);
     assert!(!stopped_immediately.get());
 }
+
+#[test]
+fn closing_preview_before_runtime_start_revokes_queued_capture() {
+    let dom = VirtualDom::new(|| rsx! {});
+    dom.in_scope(ScopeId::ROOT, || {
+        let mut microphone = super::MicrophoneHandle::for_test();
+        let (commands, mut received) = futures_channel::mpsc::unbounded();
+        microphone.commands = commands;
+        microphone.start_level_preview();
+        microphone.stop_level_preview();
+        let Ok(super::MicrophoneCommand::Start {
+            operation_generation: start,
+            ..
+        }) = received.try_recv()
+        else {
+            panic!("expected preview startup");
+        };
+        let Ok(super::MicrophoneCommand::Stop {
+            operation_generation: stop,
+        }) = received.try_recv()
+        else {
+            panic!("expected preview cancellation");
+        };
+        assert!(stop > start);
+        assert_eq!(*microphone.generation.peek(), stop);
+        assert_eq!(*microphone.active_capture.peek(), ActiveCapture::None);
+    });
+}
+
+#[test]
+fn leaving_voice_releases_active_and_pending_capture_before_runtime_poll() {
+    let dom = VirtualDom::new(|| rsx! {});
+    dom.in_scope(ScopeId::ROOT, || {
+        let mut microphone = super::MicrophoneHandle::for_test();
+        let stopped = Rc::new(Cell::new(false));
+        let polled = Rc::new(Cell::new(false));
+        let cancelled = Rc::new(Cell::new(false));
+        let control = super::super::backend::MicrophoneStartControl::default();
+        let flag = cancelled.clone();
+        control.register_cleanup(move || flag.set(true));
+        microphone.start_control.set(Some(control));
+        microphone.active_capture.set(ActiveCapture::Voice);
+        microphone.status.set(MicrophoneStatus::Live);
+        microphone.session.set(Some(Rc::new(TestSession {
+            stopped_immediately: stopped.clone(),
+            async_stop_polled: polled.clone(),
+            input_gain: Rc::new(Cell::new(1.0)),
+        })));
+        microphone.stop_voice_capture();
+        assert!(stopped.get());
+        assert!(cancelled.get());
+        assert!(!polled.get());
+        assert!(microphone.session.peek().is_none());
+        assert_eq!(microphone.status_untracked(), MicrophoneStatus::Idle);
+    });
+}
+
+#[test]
+fn leaving_voice_preserves_independent_preview() {
+    let dom = VirtualDom::new(|| rsx! {});
+    dom.in_scope(ScopeId::ROOT, || {
+        let mut microphone = super::MicrophoneHandle::for_test();
+        let control = super::super::backend::MicrophoneStartControl::default();
+        microphone.start_control.set(Some(control.clone()));
+        microphone.active_capture.set(ActiveCapture::Preview);
+        microphone.stop_voice_capture();
+        assert!(!control.is_cancelled());
+        assert_eq!(*microphone.active_capture.peek(), ActiveCapture::Preview);
+    });
+}

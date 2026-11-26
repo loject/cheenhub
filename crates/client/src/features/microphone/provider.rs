@@ -58,6 +58,8 @@ pub(crate) struct MicrophoneHandle {
     pub(super) level: Signal<MicrophoneLevel>,
     pub(super) level_active: Signal<bool>,
     pub(super) generation: Signal<u64>,
+    pub(super) session: Signal<Option<Rc<dyn super::backend::MicrophoneSession>>>,
+    pub(super) start_control: Signal<Option<super::backend::MicrophoneStartControl>>,
     pub(super) commands: mpsc::UnboundedSender<MicrophoneCommand>,
     pub(super) selected_input_device_id: Signal<Option<String>>,
     pub(super) selected_input_device_label: Signal<Option<String>>,
@@ -192,8 +194,11 @@ impl MicrophoneHandle {
             return;
         }
 
+        self.cancel_pending_start();
         let mut generation = self.generation;
         let operation_generation = next_generation(&mut generation);
+        let mut owner = self.active_capture;
+        owner.set(capture);
         self.send_command(MicrophoneCommand::Start {
             operation_generation,
             on_frame,
@@ -228,8 +233,11 @@ impl MicrophoneHandle {
             debug!("skipping voice capture restart for muted microphone preference");
             return;
         }
+        self.cancel_pending_start();
         let mut generation = self.generation;
         let operation_generation = next_generation(&mut generation);
+        let mut owner = self.active_capture;
+        owner.set(capture);
         self.send_command(MicrophoneCommand::Restart {
             operation_generation,
             on_frame,
@@ -240,11 +248,50 @@ impl MicrophoneHandle {
 
     /// Stops the active microphone session.
     pub(crate) fn stop(&self) {
+        self.cancel_pending_start();
         let mut generation = self.generation;
         let operation_generation = next_generation(&mut generation);
+        let active = self.session.peek().clone();
+        super::provider_runtime::stop_session_immediately(active.as_ref());
+        let mut session = self.session;
+        session.set(None);
+        let mut status = self.status;
+        status.set(MicrophoneStatus::Idle);
+        let mut level = self.level;
+        let mut level_active = self.level_active;
+        super::provider_runtime::reset_level(&mut level, &mut level_active);
+        if let Some(active) = active {
+            let cleanup = active.stop();
+            spawn(async move {
+                if let Err(error) = cleanup.await {
+                    warn!(%error, "failed to finish microphone cleanup");
+                }
+            });
+        }
+        let mut owner = self.active_capture;
+        owner.set(ActiveCapture::None);
+        let mut on_frame = self.active_on_frame;
+        on_frame.set(None);
+        let mut uplink = self.active_uplink;
+        uplink.set(None);
         self.send_command(MicrophoneCommand::Stop {
             operation_generation,
         });
+    }
+
+    /// Отзывает голосовой захват, сохраняя независимый preview настроек.
+    pub(crate) fn stop_voice_capture(&self) {
+        if *self.active_capture.peek() != ActiveCapture::Preview {
+            self.stop();
+        }
+    }
+
+    fn cancel_pending_start(&self) {
+        let mut slot = self.start_control;
+        let control = slot.write().take();
+        if let Some(control) = control {
+            control.cancel();
+        }
     }
 
     /// Toggles microphone capture.
@@ -386,6 +433,8 @@ impl MicrophoneHandle {
             level: Signal::new(super::provider_runtime::default_level()),
             level_active: Signal::new(false),
             generation: Signal::new(0),
+            session: Signal::new(None),
+            start_control: Signal::new(None),
             commands,
             selected_input_device_id: Signal::new(None),
             selected_input_device_label: Signal::new(None),

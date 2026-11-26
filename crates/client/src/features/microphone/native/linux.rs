@@ -109,6 +109,13 @@ impl MicrophoneBackend for PulseMicrophoneBackend {
                 None
             };
             let closed = Arc::new(AtomicBool::new(false));
+            let pending_closed = closed.clone();
+            callbacks
+                .start_control
+                .register_cleanup(move || pending_closed.store(true, Ordering::Relaxed));
+            if callbacks.start_control.is_cancelled() {
+                return Err(MicrophoneError::new("Запуск микрофона отменён."));
+            }
             // Отмена future запуска освобождает worker даже до получения сессии.
             let cancellation = Cancellation(closed.clone());
             let bitrate_bps = Arc::new(AtomicU32::new(config.bitrate_bps));
@@ -147,6 +154,9 @@ impl MicrophoneBackend for PulseMicrophoneBackend {
             started_receiver
                 .await
                 .map_err(|_| MicrophoneError::new("Запуск микрофона прерван."))??;
+            if callbacks.start_control.is_cancelled() {
+                return Err(MicrophoneError::new("Запуск микрофона отменён."));
+            }
             spawn_event_relay(event_receiver, callbacks);
             let samples = frame_samples(config.sample_rate_hz, config.frame_duration_us);
             spawn_encoder_worker(

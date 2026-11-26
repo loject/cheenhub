@@ -107,6 +107,9 @@ async fn start_cpal_session(
         } else {
             None
         };
+    if callbacks.start_control.is_cancelled() {
+        return Err(MicrophoneError::new("Запуск микрофона отменён."));
+    }
     let host = cpal::default_host();
     let device = input_device(&host, config.device_id.as_deref())?;
     let supported_config = select_input_config(&device, &config)?;

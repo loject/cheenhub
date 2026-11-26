@@ -39,6 +39,7 @@ pub(super) fn create_encoder(
     encoder_config: &JsValue,
     config: &MicrophoneConfig,
     on_frame: MicrophoneFrameCallback,
+    on_error: super::backend::MicrophoneErrorCallback,
 ) -> Result<BrowserEncoder, MicrophoneError> {
     let sequence = Rc::new(Cell::new(new_microphone_capture_sequence()));
     let output_sequence = sequence.clone();
@@ -90,18 +91,18 @@ pub(super) fn create_encoder(
         }
     }) as Box<dyn FnMut(EncodedAudioChunk)>);
     let error_closure = Closure::wrap(Box::new(move |error: JsValue| {
-        warn!(
-            error = %js_error_message(error),
-            "browser microphone encoder failed"
-        );
+        let message = js_error_message(error);
+        warn!(error = %message, "browser microphone encoder failed");
+        on_error(MicrophoneError::new(message));
     }) as Box<dyn FnMut(JsValue)>);
     let init = Object::new();
     set_property(&init, "error", error_closure.as_ref())?;
     set_property(&init, "output", output_closure.as_ref())?;
     let encoder = AudioEncoder::new(&init.into()).map_err(microphone_error)?;
-    encoder
-        .configure(encoder_config)
-        .map_err(microphone_error)?;
+    if let Err(error) = encoder.configure(encoder_config) {
+        close_encoder_lossy(&encoder);
+        return Err(microphone_error(error));
+    }
 
     Ok(BrowserEncoder {
         encoder,
