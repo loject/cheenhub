@@ -140,3 +140,15 @@ fn dismiss_custom_event_only_closes_matching_key() {
         assert!(!toasts[1].exiting);
     });
 }
+
+impl super::ToastHandle {
+    /// Создаёт toast-контекст с нейтральным состоянием для unit-тестов.
+    pub(crate) fn for_test() -> Self {
+        use dioxus::prelude::*;
+        Self {
+            toasts: Signal::new(Vec::new()),
+            next_id: Signal::new(0),
+            application_focus: super::ApplicationFocusContext::new(Signal::new(true)),
+        }
+    }
+}

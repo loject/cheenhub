@@ -14,8 +14,11 @@ use super::provider::{ActiveCapture, MicrophoneCommand};
 use super::storage;
 use crate::features::toast::ToastHandle;
 
+mod bitrate;
 mod denoise;
 mod events;
+#[cfg(test)]
+mod tests;
 pub(super) use events::{microphone_callbacks, status_from_error};
 
 #[derive(Clone)]
@@ -120,7 +123,7 @@ pub(super) async fn run_microphone_runtime(
                 }
             }
             MicrophoneCommand::SetBitrate { bitrate_bps } => {
-                update_bitrate(runtime.clone(), bitrate_bps);
+                bitrate::update(runtime.clone(), bitrate_bps);
             }
             MicrophoneCommand::SetInputGain { input_gain } => {
                 update_input_gain(runtime.clone(), input_gain);
@@ -187,10 +190,16 @@ fn start_capture(
                     clear_failed_capture(&runtime, next_status);
                     return;
                 }
+                if let Err(error) =
+                    bitrate::synchronize(&runtime, &next_session, operation_generation).await
+                {
+                    bitrate::fail(&runtime, &next_session, operation_generation, error).await;
+                    return;
+                }
                 if !operation_is_current(&runtime, operation_generation) {
                     next_session.stop_immediately();
                     if let Err(error) = next_session.stop().await {
-                        warn!(%error, "failed to stop stale microphone after noise suppression update");
+                        warn!(%error, "failed to stop stale microphone after configuration update");
                     }
                     return;
                 }
@@ -278,10 +287,16 @@ fn restart_capture(
                     clear_failed_capture(&runtime, next_status);
                     return;
                 }
+                if let Err(error) =
+                    bitrate::synchronize(&runtime, &next_session, operation_generation).await
+                {
+                    bitrate::fail(&runtime, &next_session, operation_generation, error).await;
+                    return;
+                }
                 if !operation_is_current(&runtime, operation_generation) {
                     next_session.stop_immediately();
                     if let Err(error) = next_session.stop().await {
-                        warn!(%error, "failed to stop stale microphone after noise suppression update");
+                        warn!(%error, "failed to stop stale microphone after configuration update");
                     }
                     return;
                 }
@@ -331,17 +346,6 @@ fn stop_capture(runtime: MicrophoneRuntime) {
     spawn(async move {
         if let Err(error) = active_session.stop().await {
             warn!(%error, "failed to stop microphone capture cleanly");
-        }
-    });
-}
-
-fn update_bitrate(runtime: MicrophoneRuntime, bitrate_bps: u32) {
-    let Some(active_session) = runtime.session.peek().clone() else {
-        return;
-    };
-    spawn(async move {
-        if let Err(error) = active_session.set_bitrate_bps(bitrate_bps).await {
-            warn!(%error, bitrate_bps, "failed to update microphone bitrate");
         }
     });
 }

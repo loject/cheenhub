@@ -50,6 +50,7 @@ fn normalization_preserves_valid_selection() {
         resolution: ScreenShareResolution::P1080,
         frame_rate: ScreenShareFrameRate::Fps15,
         bitrate_bps: 750_000,
+        automatic_bitrate: false,
     };
 
     assert_eq!(
@@ -66,6 +67,7 @@ fn normalization_moves_quality_to_new_default_source() {
         resolution: ScreenShareResolution::P1080,
         frame_rate: ScreenShareFrameRate::Fps15,
         bitrate_bps: 750_000,
+        automatic_bitrate: false,
     };
 
     let selection =
@@ -84,6 +86,7 @@ fn windows_tab_never_allows_confirmation() {
         resolution: ScreenShareResolution::P720,
         frame_rate: ScreenShareFrameRate::Fps30,
         bitrate_bps: 1_500_000,
+        automatic_bitrate: false,
     };
 
     assert!(ScreenShareSourceTab::Screens.can_confirm(Some(&selection)));
@@ -105,4 +108,15 @@ fn frame_rate_maps_to_exact_target_fps() {
     assert_eq!(ScreenShareFrameRate::Fps24.max_fps(), 24);
     assert_eq!(ScreenShareFrameRate::Fps30.max_fps(), 30);
     assert_eq!(ScreenShareFrameRate::Fps60.max_fps(), 60);
+}
+
+#[test]
+fn automatic_bitrate_follows_limit_and_manual_preference_survives_downgrade() {
+    let mut selection = ScreenShareSelection::browser_default();
+    assert_eq!(selection.effective_bitrate_bps(6_000_000), 6_000_000);
+    assert_eq!(selection.effective_bitrate_bps(1_500_000), 1_500_000);
+    selection.automatic_bitrate = false;
+    selection.bitrate_bps = 4_000_000;
+    assert_eq!(selection.effective_bitrate_bps(1_500_000), 1_500_000);
+    assert_eq!(selection.effective_bitrate_bps(6_000_000), 4_000_000);
 }

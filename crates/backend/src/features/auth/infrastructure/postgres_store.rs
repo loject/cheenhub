@@ -7,12 +7,24 @@ use sea_orm::DatabaseConnection;
 pub(crate) struct PostgresAuthStore {
     /// Общее подключение для адаптеров инфраструктуры аутентификации.
     pub(super) database: DatabaseConnection,
+    /// Отдельный пул транзакций advisory lock, не занимающих соединения рабочих запросов.
+    pub(super) lifecycle_database: DatabaseConnection,
 }
 
 impl PostgresAuthStore {
     /// Создаёт хранилище с общим подключением PostgreSQL.
     pub(crate) fn new(database: DatabaseConnection) -> Self {
-        Self { database }
+        let options = database.get_postgres_connection_pool().connect_options();
+        let pool = sea_orm::sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_lazy_with((*options).clone());
+        let lifecycle_database = sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
+        tracing::debug!("configured dedicated account lifecycle lock pool");
+        Self {
+            database,
+            lifecycle_database,
+        }
     }
 
     /// Удаляет порцию истёкших desktop OAuth и browser-handoff вместе с временными данными.

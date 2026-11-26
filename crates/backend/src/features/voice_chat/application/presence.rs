@@ -55,6 +55,8 @@ pub(super) async fn fanout_join_evictions(
                         participants: Vec::new(),
                         self_session_id: None,
                         audio_bitrate_bps: None,
+                        quality_revision: None,
+                        limits: None,
                     },
                 )
                 .await;
@@ -141,26 +143,38 @@ pub(crate) async fn disconnect_realtime_stream(state: &AppState, realtime_stream
 /// обычная серверная фильтрация уже не найдёт получателей. Остальные realtime
 /// соединения пользователей продолжают работать.
 pub(crate) async fn remove_deleted_server(state: &AppState, server_id: Uuid) {
-    use cheenhub_contracts::realtime::{
-        RealtimeKind, RealtimeModule, VoiceChatKind, VoiceRoomSnapshot,
-    };
-
     let removed = state.voice_presence_store.remove_server(&server_id).await;
     tracing::info!(%server_id, removed_presences = removed.len(), "removed voice presence for deleted server");
+    notify_removed_presences(state, removed).await;
+}
+
+/// Завершает медиаприсутствие удалённой комнаты, сохраняя подключения остальных комнат.
+pub(crate) async fn remove_deleted_room(state: &AppState, server_id: Uuid, room_id: Uuid) {
+    let removed = state
+        .voice_presence_store
+        .remove_server_room(&server_id, &room_id)
+        .await;
+    tracing::info!(%server_id, %room_id, removed_presences = removed.len(), "removed voice presence for deleted room");
+    notify_removed_presences(state, removed).await;
+}
+
+async fn notify_removed_presences(state: &AppState, removed: Vec<VoicePresence>) {
     for presence in removed {
         state
             .realtime_hub
             .fanout_to_streams(
                 RealtimeModule::VoiceChat,
-                &server_id,
+                &presence.server_id,
                 RealtimeKind::VoiceChat(VoiceChatKind::ParticipantsChanged),
                 &[presence.realtime_stream_id],
                 VoiceRoomSnapshot {
-                    server_id: server_id.to_string(),
+                    server_id: presence.server_id.to_string(),
                     room_id: presence.room_id.to_string(),
                     participants: Vec::new(),
                     self_session_id: None,
                     audio_bitrate_bps: None,
+                    quality_revision: None,
+                    limits: None,
                 },
             )
             .await;
@@ -180,7 +194,23 @@ pub(super) async fn finish_server_join(
 ) -> Result<(), super::VoiceChatApplicationError> {
     fanout_removed_rooms(state, replaced, Some(target)).await;
     match available {
-        Ok(true) => Ok(()),
+        Ok(true) => {
+            match state
+                .server_store
+                .find_server_room(&target.server_id, &target.room_id)
+                .await
+            {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => {
+                    remove_deleted_room(state, target.server_id, target.room_id).await;
+                    tracing::warn!(server_id = %target.server_id, room_id = %target.room_id, "voice join raced with room deletion");
+                    Err(super::VoiceChatApplicationError::NotFound(
+                        "Комната не найдена.".to_owned(),
+                    ))
+                }
+                Err(error) => reject_unverified_join(state, stream_id, target, error).await,
+            }
+        }
         Ok(false) => {
             remove_deleted_server(state, target.server_id).await;
             tracing::warn!(server_id = %target.server_id, room_id = %target.room_id, "voice join raced with server deletion");
@@ -188,14 +218,21 @@ pub(super) async fn finish_server_join(
                 "Сервер не найден.".to_owned(),
             ))
         }
-        Err(error) => {
-            let removed = state
-                .voice_presence_store
-                .leave_room(&stream_id, target.kind, &target.server_id, &target.room_id)
-                .await;
-            fanout_removed_rooms(state, removed, None).await;
-            tracing::warn!(server_id = %target.server_id, room_id = %target.room_id, %error, "failed to verify joined voice server; removed rejected presence");
-            Err(super::VoiceChatApplicationError::Internal(error))
-        }
+        Err(error) => reject_unverified_join(state, stream_id, target, error).await,
     }
+}
+
+async fn reject_unverified_join(
+    state: &AppState,
+    stream_id: Uuid,
+    target: crate::features::voice_chat::infrastructure::VoicePresenceTarget,
+    error: anyhow::Error,
+) -> Result<(), super::VoiceChatApplicationError> {
+    let removed = state
+        .voice_presence_store
+        .leave_room(&stream_id, target.kind, &target.server_id, &target.room_id)
+        .await;
+    fanout_removed_rooms(state, removed, None).await;
+    tracing::warn!(server_id = %target.server_id, room_id = %target.room_id, %error, "failed to verify joined voice room; removed rejected presence");
+    Err(super::VoiceChatApplicationError::Internal(error))
 }

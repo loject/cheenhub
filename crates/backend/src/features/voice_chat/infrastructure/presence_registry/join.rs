@@ -30,7 +30,7 @@ impl PresenceRegistry {
 
     async fn join_inner(
         &self,
-        presence: VoicePresence,
+        mut presence: VoicePresence,
         confirmed: bool,
         legacy_replace_all: bool,
     ) -> Result<Vec<VoicePresence>, VoiceJoinConflict> {
@@ -111,6 +111,7 @@ impl PresenceRegistry {
             removed.push((**old).clone());
         }
 
+        state.restore_microphone_budget(&mut presence, std::time::Instant::now());
         let presence = Arc::new(presence);
         self.insert_into_state(&mut state, Arc::clone(&presence));
         for publication in join_publication_plan(affected_rooms, presence.target()) {

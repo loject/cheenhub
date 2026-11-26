@@ -10,7 +10,7 @@ use super::VoiceMediaSession;
 use super::actions::{JoinedVoiceRoom, ensure_current_user_present};
 use super::{
     JOIN_RESPONSE_TIMEOUT_MS, VoiceConnectionHandle, VoiceConnectionState, VoiceJoinConfirmation,
-    VoiceRoomTarget,
+    VoiceRoomTarget, VoiceRoomTargetKind,
 };
 
 impl VoiceConnectionHandle {
@@ -30,10 +30,106 @@ impl VoiceConnectionHandle {
     }
 
     /// Начинает новую join-операцию и возвращает её поколение.
+    ///
+    /// Новая операция инвалидирует накопленный битрейт realtime-событий: более свежее
+    /// значение приходит только после следующего realtime-события, поэтому ответ join
+    /// с таким значением не должен быть отброшен.
     pub(super) fn next_join_generation(&self) -> u64 {
         let next = self.join_generation.get() + 1;
         self.join_generation.set(next);
+        self.quality_revision.set(None);
+        self.realtime_bitrate.borrow_mut().take();
+        self.realtime_video_limits.borrow_mut().take();
         next
+    }
+
+    /// Отбрасывает запоздавшие публикации качества, если уже принят более новый снимок.
+    pub(crate) fn accept_quality_revision(&self, revision: Option<u64>) -> bool {
+        match (self.quality_revision.get(), revision) {
+            (Some(current), Some(incoming)) if incoming < current => false,
+            (_, Some(incoming)) => {
+                self.quality_revision.set(Some(incoming));
+                true
+            }
+            (Some(_), None) => false,
+            (None, None) => true,
+        }
+    }
+
+    fn prepare_join_quality(&self, revision: Option<u64>) {
+        if let Some(incoming) = revision
+            && self
+                .quality_revision
+                .get()
+                .is_none_or(|current| incoming >= current)
+        {
+            self.quality_revision.set(Some(incoming));
+            self.realtime_bitrate.borrow_mut().take();
+            self.realtime_video_limits.borrow_mut().take();
+        }
+    }
+
+    /// Запоминает битрейт, применённый realtime-событием, для одного сервера.
+    pub(crate) fn record_realtime_bitrate(&self, server_id: &str, bitrate_bps: u32) {
+        self.realtime_bitrate
+            .borrow_mut()
+            .replace((server_id.to_owned(), bitrate_bps));
+    }
+
+    /// Применяет актуальные видеолимиты и защищает их от позднего ответа join.
+    pub(crate) fn apply_realtime_video_limits(
+        &self,
+        server_id: &str,
+        limits: cheenhub_contracts::ServerLimits,
+    ) {
+        self.realtime_video_limits
+            .borrow_mut()
+            .replace((server_id.to_owned(), limits));
+        self.camera.set_limits(Some(limits));
+        self.screen_share.set_limits(Some(limits));
+    }
+
+    fn apply_joined_video_limits(
+        &self,
+        target: &VoiceRoomTarget,
+        limits: Option<cheenhub_contracts::ServerLimits>,
+    ) {
+        let limits = match target.kind {
+            VoiceRoomTargetKind::Server => self
+                .realtime_video_limits
+                .borrow()
+                .as_ref()
+                .filter(|(server_id, _)| server_id == &target.server_id)
+                .map(|(_, limits)| *limits)
+                .or(limits),
+            VoiceRoomTargetKind::DirectMessage => limits,
+        };
+        self.camera.set_limits(limits);
+        self.screen_share.set_limits(limits);
+    }
+
+    /// Возвращает последний битрейт, применённый realtime-событием, если он относится к серверу.
+    pub(super) fn realtime_bitrate_for(&self, server_id: &str) -> Option<u32> {
+        self.realtime_bitrate
+            .borrow()
+            .as_ref()
+            .filter(|(recorded_server_id, _)| recorded_server_id == server_id)
+            .map(|(_, bitrate_bps)| *bitrate_bps)
+    }
+
+    /// Выбирает битрейт для ответа join, не отменяя свежее realtime-значение.
+    pub(super) fn effective_joined_bitrate_bps(
+        &self,
+        target: &VoiceRoomTarget,
+        joined_bitrate_bps: u32,
+    ) -> u32 {
+        // Ответ join может дождаться более свежего значения, доставленного ещё до него.
+        match target.kind {
+            VoiceRoomTargetKind::Server => self
+                .realtime_bitrate_for(&target.server_id)
+                .unwrap_or(joined_bitrate_bps),
+            VoiceRoomTargetKind::DirectMessage => joined_bitrate_bps,
+        }
     }
 
     /// Возвращает, относится ли поколение к текущей join-операции.
@@ -170,12 +266,16 @@ impl VoiceConnectionHandle {
             return;
         }
         if current.is_connecting_to(target) {
+            self.prepare_join_quality(joined.snapshot.quality_revision);
             let mut media_session = self.media_session;
             media_session.set(Some(VoiceMediaSession {
                 target: target.clone(),
                 session_id,
             }));
-            self.microphone.set_bitrate_bps(joined.audio_bitrate_bps);
+            let audio_bitrate_bps =
+                self.effective_joined_bitrate_bps(target, joined.audio_bitrate_bps);
+            self.microphone.set_bitrate_bps(audio_bitrate_bps);
+            self.apply_joined_video_limits(target, joined.limits);
             let mut snapshot = joined.snapshot;
             if let Some(cached) = self.room_participants(&target.server_id, &target.room_id)
                 && cached.iter().any(|participant| {
@@ -208,6 +308,7 @@ impl VoiceConnectionHandle {
             return;
         }
         if current.is_connected_to(target) {
+            self.prepare_join_quality(joined.snapshot.quality_revision);
             // ParticipantsChanged мог подтвердить присутствие раньше ответа join.
             // Сохранение UUID дополнительно запускает ранее заблокированный медиатракт.
             let mut media_session = self.media_session;
@@ -215,14 +316,17 @@ impl VoiceConnectionHandle {
                 target: target.clone(),
                 session_id,
             }));
+            let audio_bitrate_bps =
+                self.effective_joined_bitrate_bps(target, joined.audio_bitrate_bps);
             info!(
                 target_kind = ?target.kind,
                 server_id = %target.server_id,
                 room_id = %target.room_id,
-                audio_bitrate_bps = joined.audio_bitrate_bps,
+                audio_bitrate_bps,
                 "applying audio bitrate from late voice room join response"
             );
-            self.microphone.set_bitrate_bps(joined.audio_bitrate_bps);
+            self.microphone.set_bitrate_bps(audio_bitrate_bps);
+            self.apply_joined_video_limits(target, joined.limits);
             return;
         }
         info!(

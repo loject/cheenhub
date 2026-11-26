@@ -29,6 +29,7 @@ pub(crate) fn ScreenShareProvider(children: Element) -> Element {
     let backend = default_backend();
     let start_control = use_signal(|| None);
     register_pending_start_cleanup(start_control);
+    let limits = use_signal(|| None::<cheenhub_contracts::ServerLimits>);
     let handle = ScreenShareHandle {
         audio_state,
         provider_scope: current_scope_id(),
@@ -41,13 +42,15 @@ pub(crate) fn ScreenShareProvider(children: Element) -> Element {
         picker_open,
         last_selection,
         pending_on_frame: Rc::new(RefCell::new(None)),
+        limits,
+        requested_bitrate: use_signal(|| None),
     };
     use_context_provider(move || handle.clone());
 
     rsx! {
         {children}
         if picker_open() {
-            ScreenSharePickerHost { open: picker_open }
+            ScreenSharePickerHost {}
         }
     }
 }

@@ -30,7 +30,10 @@ use super::monitor::find_monitor;
 use super::readback::FrameReadback;
 use super::{CaptureControl, FRAME_POOL_BUFFER_COUNT, FRAME_REPORT_INTERVAL, lock_control};
 
+mod bitrate;
 mod forward;
+mod resources;
+use resources::CaptureResources;
 mod startup;
 use crate::features::screen_share::backend::fit_capture_preset;
 use crate::features::screen_share::{EncodedScreenShareFrame, ScreenShareTargetQuality};
@@ -151,6 +154,7 @@ fn run_capture(
     )?;
     let mut encoder =
         WindowsVp9Encoder::new(encoded_size.0, encoded_size.1, bitrate_bps, target.max_fps)?;
+    let mut bitrate_bps = bitrate_bps;
     let mut encoder_source_size = (initial_size.Width as u32, initial_size.Height as u32);
     info!(source_id = %source_id, encoded_width = encoded_size.0, encoded_height = encoded_size.1, "Windows screen encoder configured");
 
@@ -292,9 +296,13 @@ fn run_capture(
                     capture_started_at,
                 );
             }
-            if !forward_packets(packets, runtime_sender) {
+            let next_bitrate = control
+                .desired_bitrate
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if next_bitrate >= bitrate_bps && !forward_packets(packets, runtime_sender) {
                 return Ok(CaptureOutcome::ExplicitStop);
             }
+            bitrate_bps = next_bitrate;
             if let Err(error) =
                 encoder.open_after_resize(next_size.0, next_size.1, bitrate_bps, target.max_fps)
             {
@@ -327,7 +335,17 @@ fn run_capture(
             Err(error) => return capture_error(first_frame_received, error),
         };
         drop(frame);
-        let packets = match encoder.encode(&image, timestamp_us) {
+        let desired_bitrate = control
+            .desired_bitrate
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let packets = match bitrate::encode(
+            &mut encoder,
+            &image,
+            timestamp_us,
+            &mut bitrate_bps,
+            desired_bitrate,
+            target.max_fps,
+        ) {
             Ok(packets) => packets,
             Err(error) => return capture_error(first_frame_received, error),
         };
@@ -459,31 +477,6 @@ fn create_d3d_device() -> Result<(ID3D11Device, IDirect3DDevice, ID3D11DeviceCon
     let direct3d_device = inspectable.cast().map_err(platform_error)?;
     let context = context.ok_or_else(|| "D3D11 не вернул контекст устройства".to_owned())?;
     Ok((device, direct3d_device, context))
-}
-
-struct CaptureResources {
-    frame_pool: Direct3D11CaptureFramePool,
-    session: GraphicsCaptureSession,
-    item: GraphicsCaptureItem,
-    frame_token: i64,
-    closed_token: i64,
-}
-
-impl Drop for CaptureResources {
-    fn drop(&mut self) {
-        if let Err(error) = self.frame_pool.RemoveFrameArrived(self.frame_token) {
-            warn!(%error, "не удалось снять обработчик WGC FrameArrived");
-        }
-        if let Err(error) = self.item.RemoveClosed(self.closed_token) {
-            warn!(%error, "не удалось снять обработчик WGC Closed");
-        }
-        if let Err(error) = self.session.Close() {
-            warn!(%error, "не удалось закрыть WGC capture session");
-        }
-        if let Err(error) = self.frame_pool.Close() {
-            warn!(%error, "не удалось закрыть WGC frame pool");
-        }
-    }
 }
 
 fn platform_error(error: windows::core::Error) -> String {

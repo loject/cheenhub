@@ -22,23 +22,23 @@ fn repeated_middle_fragment_is_not_forwarded() {
     let frames = pieces();
 
     assert_eq!(
-        tracker.inspect_at(session, &frames[0], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[0], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[1], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[1], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[1], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[1], level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::DuplicateFrame)
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[2], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[2], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_ne!(
-        tracker.inspect_at(session, &frames[2], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[2], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
 }
@@ -53,15 +53,15 @@ fn changed_fragment_count_invalidates_remaining_fragments() {
     changed.payload[6..8].copy_from_slice(&4_u16.to_be_bytes());
 
     assert_eq!(
-        tracker.inspect_at(session, &frames[0], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[0], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &changed, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &changed, level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::MalformedFragment)
     );
     assert_ne!(
-        tracker.inspect_at(session, &frames[2], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[2], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
 }
@@ -76,13 +76,13 @@ fn completed_frame_outside_recent_window_cannot_be_replayed() {
     for sequence in 1..=130 {
         frame.sequence = sequence;
         assert_eq!(
-            tracker.inspect_at(session, &frame, CAMERA_BITRATE_LIMIT, now),
+            tracker.inspect_at(session, &frame, level_0_camera_limit(), now),
             VideoAdmission::Forward
         );
     }
 
     assert_ne!(
-        tracker.inspect_at(session, &first, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &first, level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
 }
@@ -95,15 +95,15 @@ fn fragments_after_first_can_arrive_out_of_order() {
     let frames = pieces();
 
     assert_eq!(
-        tracker.inspect_at(session, &frames[0], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[0], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[2], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[2], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[1], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[1], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
 }
@@ -118,15 +118,15 @@ fn inconsistent_first_fragment_poisoned_frame_cannot_continue() {
     changed.payload[6..8].copy_from_slice(&4_u16.to_be_bytes());
 
     assert_eq!(
-        tracker.inspect_at(session, &frames[0], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[0], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &changed, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &changed, level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::MalformedFragment)
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[1], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[1], level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::MalformedFragment)
     );
 }
@@ -141,15 +141,15 @@ fn malformed_header_prevents_remaining_fragments_from_being_forwarded() {
     damaged.payload.truncate(3);
 
     assert_eq!(
-        tracker.inspect_at(session, &frames[0], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[0], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &damaged, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &damaged, level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::MalformedFragment)
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[2], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[2], level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::MalformedFragment)
     );
 }
@@ -162,19 +162,19 @@ fn first_fragment_is_required_but_remaining_fragments_can_reorder() {
     let frames = pieces();
 
     assert_eq!(
-        tracker.inspect_at(session, &frames[2], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[2], level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::AwaitingFirstFragment)
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[0], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[0], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[2], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[2], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[1], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[1], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
 }
@@ -187,21 +187,21 @@ fn duplicate_fragments_do_not_consume_extra_budget() {
     let frames = pieces();
     let size = u32::from_be_bytes(frames[0].payload[..4].try_into().unwrap()) as usize;
     assert_eq!(
-        tracker.inspect_at(session, &frames[0], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[0], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &frames[1], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[1], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     for _ in 0..5 {
         assert_eq!(
-            tracker.inspect_at(session, &frames[1], CAMERA_BITRATE_LIMIT, now),
+            tracker.inspect_at(session, &frames[1], level_0_camera_limit(), now),
             VideoAdmission::Drop(VideoDropReason::DuplicateFrame)
         );
     }
     assert_eq!(
-        tracker.inspect_at(session, &frames[2], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[2], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     let mut follow = video_datagram(2, false, 1280, 720);
@@ -209,7 +209,7 @@ fn duplicate_fragments_do_not_consume_extra_budget() {
     follow.payload.resize(175_000 - size, 0);
 
     assert_eq!(
-        tracker.inspect_at(session, &follow, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &follow, level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
 }
@@ -224,15 +224,15 @@ fn empty_fragment_is_rejected_and_poisoned_frame_is_not_forwarded() {
     empty.payload.truncate(8);
 
     assert_eq!(
-        tracker.inspect_at(session, &frames[0], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[0], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &empty, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &empty, level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::MalformedFragment)
     );
     assert_ne!(
-        tracker.inspect_at(session, &frames[2], CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frames[2], level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
 }

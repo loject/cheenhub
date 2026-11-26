@@ -14,7 +14,11 @@ self.onmessage = (event) => {
   if (message.kind === "start") {
     void start(message).catch((error) => post("error", { message: errorMessage(error) }));
   } else if (message.kind === "set-bitrate") {
-    setBitrate(message.bitrateBps);
+    try {
+      setBitrate(message.bitrateBps);
+    } catch (error) {
+      failActive(`microphone bitrate update failed: ${errorMessage(error)}`);
+    }
   } else if (message.kind === "set-activation") {
     if (active) {
       active.processor.set_activation_config(message.activationMode, message.vadThreshold, message.neuralThreshold, message.vadActivationDelayUs, message.vadReleaseDelayUs);
@@ -137,8 +141,8 @@ function setBitrate(value) {
   if (!current || bitrateBps === current.bitrateBps) {
     return;
   }
-  current.bitrateBps = bitrateBps;
   current.encoder.configure(encoderConfig(current.sampleRateHz, 1, bitrateBps, current.frameDurationUs));
+  current.bitrateBps = bitrateBps;
 }
 
 function setInputGain(value) {

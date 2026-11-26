@@ -19,6 +19,7 @@ mod postgres_system_accounts;
 use async_trait::async_trait;
 use cheenhub_contracts::rest::ServerRoomKind;
 use chrono::Utc;
+use sea_orm::{ConnectionTrait, EntityTrait, QuerySelect, sea_query::LockType};
 use uuid::Uuid;
 
 use crate::features::servers::domain::{
@@ -299,4 +300,25 @@ pub(crate) trait ServerStore: Send + Sync {
         user_id: &Uuid,
         role_id: &Uuid,
     ) -> anyhow::Result<()>;
+}
+
+/// Захватывает исключительную блокировку строки сервера внутри текущей транзакции.
+///
+/// Исключает одновременную модификацию подписок одного сервера конкурирующими
+/// транзакциями: до конца захваченной блокировки ни одна другая транзакция не
+/// может изменить эту строку сервера. Возвращает `true`, если строка сервера
+/// существует и была заблокирована.
+///
+/// Блокируется только строка данного сервера: изменения других серверов, а
+/// также чтение других ресурсов, этой блокировкой не зависят.
+pub(crate) async fn lock_server_row_for_update(
+    database: &impl ConnectionTrait,
+    server_id: Uuid,
+) -> anyhow::Result<bool> {
+    let locked = entities::servers::Entity::find_by_id(server_id)
+        .lock(LockType::Update)
+        .one(database)
+        .await?
+        .is_some();
+    Ok(locked)
 }

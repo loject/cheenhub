@@ -11,6 +11,8 @@ use crate::features::host_settings::infrastructure::HostSettingsStore;
 use crate::features::host_settings::metrics_monitor::HostMetricsMonitor;
 use crate::features::images::infrastructure::ImageStore;
 use crate::features::push_notifications::application::PushNotifications;
+use crate::features::server_subscriptions::application::ServerQualityChanges;
+use crate::features::server_subscriptions::infrastructure::ServerSubscriptionStore;
 use crate::features::servers::infrastructure::ServerStore;
 use crate::features::social::infrastructure::SocialStore;
 use crate::features::text_chat::infrastructure::{ChatAttachmentObjectStore, TextChatStore};
@@ -78,6 +80,10 @@ pub(crate) struct AppState {
     pub(crate) host_logs: Arc<HostLogHub>,
     /// Бэкенд хранения серверов.
     pub(crate) server_store: Arc<dyn ServerStore>,
+    /// Бэкенд хранения подписок сервера.
+    pub(crate) subscription_store: Arc<dyn ServerSubscriptionStore>,
+    /// Очередь сохранения и публикации изменений качества по серверу.
+    pub(crate) server_quality_changes: Arc<ServerQualityChanges>,
     /// Бэкенд хранения друзей и личных сообщений.
     pub(crate) social_store: Arc<dyn SocialStore>,
     /// Бэкенд хранения текстового чата.

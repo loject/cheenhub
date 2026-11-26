@@ -29,6 +29,8 @@ async fn insert_presence(
     state
         .voice_presence_store
         .join(VoicePresence {
+            video_limits: None,
+            microphone_budget: Default::default(),
             microphone_enabled: true,
             output_muted: false,
             realtime_stream_id,

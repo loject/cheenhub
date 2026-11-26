@@ -35,6 +35,29 @@ impl RealtimeHandle {
         .await
     }
 
+    /// Отправляет запрос по постоянному надёжному потоку выбранного модуля.
+    ///
+    /// Поток остаётся доступен для последующих событий; обычный `request` сохраняет режим модуля по умолчанию.
+    pub(crate) async fn request_cached<P, R>(
+        &self,
+        module: RealtimeModule,
+        kind: RealtimeKind,
+        payload: P,
+    ) -> Result<R, RealtimeError>
+    where
+        P: Serialize,
+        R: DeserializeOwned,
+    {
+        self.request_with_mode(
+            module,
+            kind,
+            payload,
+            ReliableRequestMode::Cached,
+            DEFAULT_REQUEST_TIMEOUT,
+        )
+        .await
+    }
+
     /// Отправляет запрос с заданным максимальным временем ожидания.
     ///
     /// Таймаут применяется к отправке и получению ответа; повтор команд
@@ -178,9 +201,7 @@ impl RealtimeHandle {
         };
 
         match connected.transport {
-            ConnectedTransport::WebTransport(session)
-                if mode == ReliableRequestMode::Cached && uses_cached_stream(envelope.module) =>
-            {
+            ConnectedTransport::WebTransport(session) if mode == ReliableRequestMode::Cached => {
                 self.write_webtransport_envelope(envelope, (*session).clone(), connected.generation)
                     .await
             }
@@ -280,6 +301,7 @@ impl RealtimeHandle {
         let stream = CachedStream {
             id: Uuid::new_v4(),
             send: Rc::new(Mutex::new(send)),
+            closures: self.inner.stream_closures.clone(),
         };
         streams.insert(module, stream.clone());
         drop(streams);

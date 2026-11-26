@@ -106,10 +106,15 @@ pub(crate) enum RefreshReuseOutcome {
     },
 }
 
+// Маркер не является SHA-256 хешем и уникален для каждого аккаунта.
+fn finalization_marker(user_id: &Uuid) -> String {
+    format!("finalizing:{user_id}")
+}
+
 /// Граница хранилища аутентификации.
 #[async_trait]
 pub(crate) trait AuthStore: OAuthStore + Send + Sync {
-    /// Сериализует прикладные операции удаления аккаунта и создания серверов.
+    /// Сериализует удаление аккаунта с прикладными операциями, требующими активного аккаунта.
     async fn lock_account_lifecycle(&self, user_id: &Uuid)
     -> anyhow::Result<AccountLifecycleGuard>;
 
@@ -128,8 +133,28 @@ pub(crate) trait AuthStore: OAuthStore + Send + Sync {
     /// Однократно восстанавливает аккаунт до окончания срока.
     async fn restore_account(&self, token_hash: &str, now: DateTime<Utc>) -> anyhow::Result<bool>;
 
-    /// Обезличивает просроченные аккаунты, сохраняя UUID и tombstone.
-    async fn finalize_expired_account_deletions(&self, now: DateTime<Utc>) -> anyhow::Result<u64>;
+    /// Возвращает UUID аккаунтов, срок восстановления которых истёк к `now`.
+    ///
+    /// Уже обезличенные аккаунты не возвращаются.
+    async fn expired_account_deletion_ids(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<Uuid>>;
+
+    /// Необратимо отзывает секрет восстановления просроченного аккаунта.
+    ///
+    /// Повторный вызов для незавершённой очистки возвращает `true`.
+    async fn claim_account_finalization(
+        &self,
+        user_id: &Uuid,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<bool>;
+
+    /// Обезличивает один просроченный аккаунт, сохраняя UUID и tombstone.
+    ///
+    /// `false` означает, что аккаунт больше не является кандидатом на финализацию.
+    async fn finalize_account_deletion(
+        &self,
+        user_id: &Uuid,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<bool>;
 
     /// Создаёт desktop-попытку со ссылкой на OAuth state и хешем секрета.
     async fn insert_desktop_oauth_attempt(

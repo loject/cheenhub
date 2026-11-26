@@ -62,3 +62,33 @@ fn closed_stream_rejects_only_its_own_pending_requests() {
     assert!(pending.borrow().contains_key(&new_key));
     assert!(pending.borrow().contains_key(&other_key));
 }
+
+#[test]
+fn closed_stream_notifies_only_subscribers_of_its_module() {
+    use super::StreamClosures;
+    use futures_util::{FutureExt, StreamExt};
+
+    let closures = StreamClosures::default();
+    let mut server = closures.subscribe(RealtimeModule::Server);
+    let mut another_server = closures.subscribe(RealtimeModule::Server);
+    let mut voice = closures.subscribe(RealtimeModule::VoiceChat);
+
+    closures.notify(RealtimeModule::Server);
+
+    assert_eq!(server.next().now_or_never(), Some(Some(())));
+    assert_eq!(another_server.next().now_or_never(), Some(Some(())));
+    assert_eq!(voice.next().now_or_never(), None);
+}
+
+#[test]
+fn subscribing_prunes_closed_stream_listeners_without_losing_live_ones() {
+    let closures = super::StreamClosures::default();
+    let module = cheenhub_contracts::realtime::RealtimeModule::Server;
+    let live = closures.subscribe(module);
+    for _ in 0..100 {
+        drop(closures.subscribe(module));
+    }
+    let another = closures.subscribe(module);
+    assert_eq!(closures.listeners.borrow().len(), 2);
+    drop((live, another));
+}

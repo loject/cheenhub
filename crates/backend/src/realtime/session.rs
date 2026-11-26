@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use cheenhub_contracts::realtime::RealtimeModule;
 use cheenhub_contracts::rest::AuthUser;
 use tokio::{
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, Semaphore, watch},
     time::timeout,
 };
 use tracing::{debug, info, warn};
@@ -32,12 +32,14 @@ pub(crate) async fn handle_session(
     session: Session,
 ) -> anyhow::Result<()> {
     info!(%session_id, "waiting for realtime authentication stream");
+    let (disconnect_signal, _) = watch::channel(None);
     let authentication = async {
         let (send, recv) = session
             .accept_bi()
             .await
             .context("failed to accept auth stream")?;
-        let send = EnvelopeSink::webtransport(Arc::new(Mutex::new(send)));
+        let send = EnvelopeSink::webtransport(Arc::new(Mutex::new(send)))
+            .with_disconnect(disconnect_signal.clone());
         let mut recv = recv;
         let envelope = framing::read_envelope(&mut recv)
             .await?
@@ -68,11 +70,12 @@ pub(crate) async fn handle_session(
     info!(%session_id, %user_id, %auth_session_id, "authenticated realtime session");
     let mut disconnect = state
         .realtime_hub
-        .register_session(
+        .register_session_with_disconnect(
             session_id,
             user_id,
             auth_session_id,
             DatagramSink::webtransport(session.clone()),
+            disconnect_signal.clone(),
         )
         .await;
     let auth_session_is_active =
@@ -151,11 +154,7 @@ pub(crate) async fn handle_session(
         };
         let (module_stream_slot, accepted) = tokio::select! {
             biased;
-            reason = disconnect.changed() => {
-                let reason = reason
-                    .ok()
-                    .and_then(|()| *disconnect.borrow())
-                    .unwrap_or(DisconnectReason::ServiceRestarting);
+            reason = DisconnectReason::wait(&mut disconnect) => {
                 info!(
                     %session_id,
                     %user_id,
@@ -185,6 +184,7 @@ pub(crate) async fn handle_session(
         debug!(%session_id, "accepted realtime module stream");
         let state = state.clone();
         let user = user.clone();
+        let disconnect_signal = disconnect_signal.clone();
         tokio::spawn(async move {
             let _module_stream_slot = module_stream_slot;
             if let Err(error) = handle_module_stream(
@@ -195,7 +195,8 @@ pub(crate) async fn handle_session(
                     session_id,
                     stream_kind: "module",
                 },
-                EnvelopeSink::webtransport(Arc::new(Mutex::new(send))),
+                EnvelopeSink::webtransport(Arc::new(Mutex::new(send)))
+                    .with_disconnect(disconnect_signal),
                 recv,
                 None,
             )

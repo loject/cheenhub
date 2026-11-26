@@ -5,14 +5,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::presence_index::{MediaRouteSnapshot, PresenceReadIndex};
-use super::{VoicePresence, VoicePresenceTarget, VoicePresenceTargetKind};
+use super::{MicrophoneBudget, VoicePresence, VoicePresenceTarget, VoicePresenceTargetKind};
 
 mod join;
+mod microphone;
+mod quality;
 
 /// Управляет активным голосовым присутствием и его read indexes.
 #[derive(Default)]
@@ -26,6 +29,8 @@ pub(super) struct PresenceRegistry {
 /// Каноническое состояние активных подключений до публикации read snapshots.
 #[derive(Default)]
 struct PresenceState {
+    /// Недавно отключённые бюджеты, раздельные для пользователя и auth-сессии.
+    microphone_budgets: HashMap<(Uuid, Uuid), microphone::RetainedMicrophoneBudget>,
     /// Текущее присутствие каждого realtime-потока.
     by_stream: HashMap<Uuid, Arc<VoicePresence>>,
     /// Все активные голосовые потоки пользователя, включая разные устройства.
@@ -114,16 +119,8 @@ impl PresenceRegistry {
         self.remove_and_publish(&mut state, &presences)
     }
 
-    /// Удаляет все голосовые подключения одного личного диалога после блокировки.
-    pub(super) async fn remove_direct_conversation(
-        &self,
-        conversation_id: &Uuid,
-    ) -> Vec<VoicePresence> {
-        let target = VoicePresenceTarget {
-            kind: VoicePresenceTargetKind::DirectMessage,
-            server_id: *conversation_id,
-            room_id: *conversation_id,
-        };
+    /// Атомарно удаляет все присутствия одной цели и обновляет индексы медиамаршрутов.
+    pub(super) async fn remove_target(&self, target: VoicePresenceTarget) -> Vec<VoicePresence> {
         let mut state = self.state.lock().await;
         let presences = state
             .rooms
@@ -416,6 +413,7 @@ impl PresenceRegistry {
         presence: &Arc<VoicePresence>,
         affected_rooms: &mut HashSet<VoicePresenceTarget>,
     ) {
+        state.retain_microphone_budget(presence, Instant::now());
         let stream_id = presence.realtime_stream_id;
         let user_id = presence.user_id;
         let target = presence.target();

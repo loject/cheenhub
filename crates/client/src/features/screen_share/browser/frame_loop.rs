@@ -19,6 +19,7 @@ pub(super) fn spawn_video_reader(
     config: ScreenShareConfig,
     selected_preset: Option<VideoEncodingSettings>,
     mut encoder_config: VideoEncoderConfig,
+    desired_bitrate: Rc<std::cell::Cell<u32>>,
 ) {
     spawn_local(async move {
         let BrowserCaptureFrames {
@@ -63,7 +64,8 @@ pub(super) fn spawn_video_reader(
                 selected_preset
                     .unwrap_or_else(|| config.preset_for_capture(source_width, source_height)),
             );
-            let next_config = backend::encoder_config(preset);
+            let mut next_config = backend::encoder_config(preset);
+            next_config.bitrate_bps = desired_bitrate.get();
             if next_config != encoder_config {
                 debug!(
                     source_width,
@@ -88,6 +90,10 @@ pub(super) fn spawn_video_reader(
                 frame_rate_gate = VideoFrameRateGate::new(next_config.frame_rate);
                 frame_sequence = 0;
                 encoder_config = next_config;
+                if desired_bitrate.get() != encoder_config.bitrate_bps {
+                    frame.close();
+                    continue;
+                }
             }
             if !frame_rate_gate.accept(frame.timestamp_us()) {
                 frame.close();

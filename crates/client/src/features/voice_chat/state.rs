@@ -13,9 +13,11 @@ use futures_util::future::{Either, FutureExt, select};
 use uuid::Uuid;
 
 use crate::features::audio_playback::AudioPlaybackHandle;
+use crate::features::camera::CameraHandle;
 use crate::features::microphone::MicrophoneHandle;
 use crate::features::realtime::RealtimeHandle;
 use crate::features::runtime::sleep_ms;
+use crate::features::screen_share::ScreenShareHandle;
 
 use super::realtime;
 use super::room_presence::VoiceRoomParticipants;
@@ -104,47 +106,25 @@ pub(crate) struct VoiceConnectionHandle {
     speaking_generations: Rc<RefCell<HashMap<String, u64>>>,
     /// Поколение текущей операции join; ответы старых операций игнорируются.
     join_generation: Rc<Cell<u64>>,
+    /// Последний битрейт, применённый realtime-событием, по серверу —
+    /// чтобы ответ join не перезаписал более свежее значение.
+    realtime_bitrate: Rc<RefCell<Option<(String, u32)>>>,
+    quality_revision: Rc<Cell<Option<u64>>>,
+    // Последние лимиты из события текущей join-операции.
+    realtime_video_limits: Rc<RefCell<Option<(String, cheenhub_contracts::ServerLimits)>>>,
     realtime: RealtimeHandle,
     microphone: MicrophoneHandle,
+    /// Контекст захвата камеры.
+    camera: CameraHandle,
+    /// Контекст демонстрации экрана.
+    screen_share: ScreenShareHandle,
     playback: AudioPlaybackHandle,
     current_user: AuthUser,
 }
 
-/// Состояние и зависимости для создания контекста голосового подключения.
-pub(super) struct VoiceConnectionParts {
-    /// Основное состояние голосового подключения.
-    pub(super) state: Signal<VoiceConnectionState>,
-    /// Название комнаты, из которой исключили пользователя.
-    pub(super) kicked_from_room: Signal<Option<String>>,
-    /// Конфликт входа, требующий подтверждения отключения устройства.
-    pub(super) join_confirmation: Signal<Option<VoiceJoinConfirmation>>,
-    /// Уведомление о вытеснении именно этого голосового подключения.
-    pub(super) eviction_notice: Signal<Option<VoicePresenceEvictionReason>>,
-    /// Вытеснение, пришедшее до ответа сервера с UUID голосовой сессии.
-    pub(super) pending_eviction: Rc<RefCell<Option<VoicePresenceEvicted>>>,
-    /// Завершённая сессия, для которой ещё может прийти точная причина вытеснения.
-    pub(super) disconnected_presence: Rc<RefCell<Option<VoiceDisconnectionCandidate>>>,
-    /// Сигналы активности речи участников.
-    pub(super) speaking_users: Signal<Vec<SpeakingUserActivity>>,
-    /// Кэш снимков участников комнат.
-    pub(super) room_snapshots: Signal<Vec<VoiceRoomParticipants>>,
-    /// Комната, в которой пользователь был до последнего обрыва realtime.
-    pub(super) remembered_room: Signal<Option<VoiceRoomTarget>>,
-    /// Подтверждённое основное голосовое подключение.
-    pub(super) media_session: Signal<Option<VoiceMediaSession>>,
-    /// Поколения таймеров активности речи.
-    pub(super) speaking_generations: Rc<RefCell<HashMap<String, u64>>>,
-    /// Счётчик поколений join-операций для отброса устаревших ответов.
-    pub(super) join_generation: Rc<Cell<u64>>,
-    /// Realtime-контекст клиента.
-    pub(super) realtime: RealtimeHandle,
-    /// Контекст захвата микрофона.
-    pub(super) microphone: MicrophoneHandle,
-    /// Контекст входящего воспроизведения голосовой сессии.
-    pub(super) playback: AudioPlaybackHandle,
-    /// Текущий пользователь.
-    pub(super) current_user: AuthUser,
-}
+mod parts;
+
+pub(super) use parts::VoiceConnectionParts;
 
 impl VoiceConnectionHandle {
     /// Builds a voice connection handle.
@@ -162,8 +142,13 @@ impl VoiceConnectionHandle {
             media_session: parts.media_session,
             speaking_generations: parts.speaking_generations,
             join_generation: parts.join_generation,
+            realtime_bitrate: parts.realtime_bitrate,
+            quality_revision: parts.quality_revision,
+            realtime_video_limits: parts.realtime_video_limits,
             realtime: parts.realtime,
             microphone: parts.microphone,
+            camera: parts.camera,
+            screen_share: parts.screen_share,
             playback: parts.playback,
             current_user: parts.current_user,
         }

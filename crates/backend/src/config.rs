@@ -64,6 +64,12 @@ pub(crate) struct AppConfig {
     pub(crate) fcm_service_account_path: Option<String>,
     /// Внутренний URL изолированного proxy системных метрик.
     pub(crate) metrics_proxy_url: Option<String>,
+    /// Разрешает временные REST-эндпоинты подписок сервера.
+    ///
+    /// По умолчанию выключен: временные эндпоинты создают и отменяют
+    /// активные подписки без реальной оплаты, поэтому доступны только
+    /// явным включением переменной окружения.
+    pub(crate) enable_temporary_subscriptions_api: bool,
 }
 
 /// Конфигурация S3-совместимого объектного хранилища.
@@ -160,6 +166,7 @@ impl AppConfig {
                 .ok()
                 .filter(|value| !value.trim().is_empty()),
             metrics_proxy_url: optional_non_empty("CHEENHUB_METRICS_PROXY_URL"),
+            enable_temporary_subscriptions_api: temporary_subscriptions_api_enabled()?,
         })
     }
 
@@ -381,11 +388,35 @@ fn optional_s3_config() -> anyhow::Result<Option<S3Config>> {
 
 fn optional_bool(key: &str, default: bool) -> anyhow::Result<bool> {
     let value = env::var(key).unwrap_or_else(|_| default.to_string());
+    parse_bool_flag(key, &value)
+}
+
+/// Парсит булево значение флага конфигурации.
+fn parse_bool_flag(key: &str, value: &str) -> anyhow::Result<bool> {
     match value.trim().to_lowercase().as_str() {
         "true" | "1" | "yes" | "y" => Ok(true),
         "false" | "0" | "no" | "n" => Ok(false),
         _ => Err(anyhow!("{key} must be a boolean")),
     }
+}
+
+/// Считывает флаг временного REST API подписок сервера.
+///
+/// По умолчанию флаг выключен; включается только явным булевым значением.
+/// Отсутствие или пустое значение соответствует выключенному флагу.
+fn temporary_subscriptions_api_enabled() -> anyhow::Result<bool> {
+    let raw = env::var("CHEENHUB_ENABLE_TEMPORARY_SUBSCRIPTIONS_API").ok();
+    parse_temporary_subscriptions_api_enabled(raw.as_deref())
+}
+
+/// Парсит флаг временного REST API подписок сервера по сырому значению окружения.
+///
+/// Отсутствие или пустое значение равно выключенному флагу.
+fn parse_temporary_subscriptions_api_enabled(raw: Option<&str>) -> anyhow::Result<bool> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(false);
+    };
+    parse_bool_flag("CHEENHUB_ENABLE_TEMPORARY_SUBSCRIPTIONS_API", raw)
 }
 
 #[cfg(test)]

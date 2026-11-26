@@ -12,11 +12,11 @@ fn first_keyframe_can_borrow_and_camera_and_screen_budgets_are_independent() {
     screen.payload.resize(500_000, 0);
 
     assert_eq!(
-        tracker.inspect_at(session, &camera, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &camera, level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &screen, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &screen, level_0_screen_limit(), now),
         VideoAdmission::Forward
     );
     camera.sequence = 2;
@@ -26,11 +26,11 @@ fn first_keyframe_can_borrow_and_camera_and_screen_budgets_are_independent() {
     screen.flags = 0;
     screen.payload = vec![1];
     assert!(matches!(
-        tracker.inspect_at(session, &camera, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &camera, level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::BitrateLimitExceeded { .. })
     ));
     assert!(matches!(
-        tracker.inspect_at(session, &screen, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &screen, level_0_screen_limit(), now),
         VideoAdmission::Drop(VideoDropReason::BitrateLimitExceeded { .. })
     ));
 }

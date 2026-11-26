@@ -21,18 +21,6 @@ pub struct VideoBitrateLimit {
     pub max_bitrate_bps: u32,
 }
 
-/// Бесплатный предел исходящего видео камеры.
-pub const CAMERA_BITRATE_LIMIT: VideoBitrateLimit = VideoBitrateLimit {
-    source: VideoStreamSource::Camera,
-    max_bitrate_bps: 700_000,
-};
-
-/// Бесплатный предел исходящей демонстрации экрана.
-pub const SCREEN_SHARE_BITRATE_LIMIT: VideoBitrateLimit = VideoBitrateLimit {
-    source: VideoStreamSource::ScreenShare,
-    max_bitrate_bps: 1_500_000,
-};
-
 /// Настройки кодирования исходящего видео.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoEncodingSettings {
@@ -47,6 +35,3 @@ pub struct VideoEncodingSettings {
     /// Целевой bitrate кодировщика в битах в секунду.
     pub bitrate_bps: u32,
 }
-
-#[cfg(test)]
-mod tests;

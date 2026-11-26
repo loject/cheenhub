@@ -142,19 +142,32 @@ pub(super) static QUALITY_PRESETS: [QualityPreset; 3] = [
 /// Минимальный битрейт ползунка в Мбит/с.
 pub(super) const BITRATE_MIN: f64 = 0.25;
 
-/// Максимальный битрейт бесплатного доступа в Мбит/с.
-pub(super) const BITRATE_MAX_FREE: f64 =
-    cheenhub_contracts::video_presets::SCREEN_SHARE_BITRATE_LIMIT.max_bitrate_bps as f64
-        / 1_000_000.0;
-
 /// Максимальный битрейт расширенного тарифа в Мбит/с.
 ///
 /// Шкала ползунка всегда доходит до этого значения, даже когда доступ пользователя
 /// ограничен бесплатным лимитом.
 pub(super) const BITRATE_MAX_SUBSCRIBED: f64 = 5.0;
 
+/// Верхняя граница шкалы ползунка для уровня сервера.
+///
+/// Условный лимит никогда не поднимается выше 6,0 Мбит/с (предел уровня 3),
+/// но не опускается ниже базовой шкалы 5,0 Мбит/с, чтобы закрытая тарифом зона
+/// оставалась видна целиком.
+pub(super) fn scale_max_for(limit: f64) -> f64 {
+    limit.clamp(BITRATE_MAX_SUBSCRIBED, 6.0)
+}
+
 /// Подписи засечек под ползунком битрейта.
 pub(super) const BITRATE_TICKS: [f64; 6] = [0.25, 1.0, 2.0, 3.0, 4.0, 5.0];
+
+/// Возвращает засечки шкалы, покрывающие заданные лимитное значение.
+pub(super) fn ticks_for(scale_max: f64) -> Vec<f64> {
+    let mut ticks = BITRATE_TICKS.to_vec();
+    if scale_max > 5.0 {
+        ticks.push(6.0);
+    }
+    ticks
+}
 
 /// Новые параметры качества, выбранные в панели.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,10 +296,10 @@ pub(super) fn format_bitrate(value: f64) -> String {
 
 /// Переводит битрейт в долю полной шкалы от `0` до `1`.
 ///
-/// Шкала всегда покрывает диапазон от [`BITRATE_MIN`] до
-/// [`BITRATE_MAX_SUBSCRIBED`], поэтому закрытая тарифом зона видна целиком.
-pub(super) fn bitrate_fraction(value: f64) -> f64 {
-    ((value - BITRATE_MIN) / (BITRATE_MAX_SUBSCRIBED - BITRATE_MIN)).clamp(0.0, 1.0)
+/// Шкала покрывает диапазон от [`BITRATE_MIN`] до заданного максимума, поэтому
+/// закрытая тарифом зона видна целиком.
+pub(super) fn bitrate_fraction(value: f64, scale_max: f64) -> f64 {
+    ((value - BITRATE_MIN) / (scale_max - BITRATE_MIN)).clamp(0.0, 1.0)
 }
 
 /// Возвращает строковое значение булева ARIA-состояния.

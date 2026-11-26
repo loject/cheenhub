@@ -15,6 +15,8 @@ fn presence(
     user_id: Uuid,
 ) -> VoicePresence {
     VoicePresence {
+        video_limits: None,
+        microphone_budget: Default::default(),
         microphone_enabled: true,
         output_muted: false,
         realtime_stream_id,
@@ -39,6 +41,8 @@ fn direct_message_presence(
     user_id: Uuid,
 ) -> VoicePresence {
     VoicePresence {
+        video_limits: None,
+        microphone_budget: Default::default(),
         microphone_enabled: true,
         output_muted: false,
         realtime_stream_id,

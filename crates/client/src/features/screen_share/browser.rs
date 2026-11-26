@@ -1,7 +1,7 @@
 //! Browser-backend демонстрации экрана.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use cheenhub_contracts::video_presets::VideoEncodingSettings;
@@ -69,6 +69,7 @@ impl ScreenShareBackend for BrowserScreenShareBackend {
 
 struct BrowserScreenShareSession {
     lifecycle: Rc<BrowserCaptureLifecycle>,
+    desired_bitrate: Rc<Cell<u32>>,
 }
 
 /// Освобождает полученный поток, если запуск сессии прервался.
@@ -93,6 +94,10 @@ impl Drop for BrowserScreenShareSession {
 }
 
 impl ScreenShareSession for BrowserScreenShareSession {
+    fn set_bitrate_bps(&self, bitrate_bps: u32) -> Result<(), ScreenShareError> {
+        self.desired_bitrate.set(bitrate_bps);
+        Ok(())
+    }
     fn take_audio_frames(
         &self,
     ) -> Option<futures_channel::mpsc::Receiver<super::backend::EncodedScreenAudioFrame>> {
@@ -339,6 +344,7 @@ async fn start_browser_session(
             "Кодировщик демонстрации закрыт во время запуска.",
         ));
     };
+    let desired_bitrate = Rc::new(Cell::new(encoder_config.bitrate_bps));
     spawn_video_reader(
         BrowserCaptureFrames {
             reader: frame_reader,
@@ -350,9 +356,13 @@ async fn start_browser_session(
         config,
         selected_preset,
         encoder_config,
+        desired_bitrate.clone(),
     );
 
-    Ok(Rc::new(BrowserScreenShareSession { lifecycle }))
+    Ok(Rc::new(BrowserScreenShareSession {
+        lifecycle,
+        desired_bitrate,
+    }))
 }
 
 async fn ensure_video_encoder_available(

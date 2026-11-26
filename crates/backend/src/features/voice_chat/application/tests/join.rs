@@ -1,5 +1,7 @@
 //! Проверки ответа на присоединение к серверной голосовой комнате.
 
+use std::time::Duration;
+
 use cheenhub_contracts::realtime::JoinVoiceRoom;
 use cheenhub_contracts::rest::ServerRoomKind;
 
@@ -18,6 +20,8 @@ async fn legacy_evicted_voice_stream_is_not_left_ghost_connected() {
     let stream_id = Uuid::new_v4();
     let auth_session_id = Uuid::new_v4();
     let old = VoicePresence {
+        video_limits: None,
+        microphone_budget: Default::default(),
         microphone_enabled: true,
         output_muted: false,
         realtime_stream_id: stream_id,
@@ -237,6 +241,13 @@ async fn joining_server_voice_room_returns_server_audio_bitrate() {
     let (user, user_id) = registered_user(&state).await;
     let (server_id, room_id) = create_room(&state, &user_id, "voice", ServerRoomKind::Voice).await;
     let server_uuid = uuid::Uuid::parse_str(&server_id).expect("server id should be uuid");
+    // Одна активная подписка — уровень 1 (лимит аудио 48_000), поэтому
+    // сохранённый битрейт 48_000 проходит без урезания.
+    state
+        .subscription_store
+        .create_active(server_uuid, user_id, 1_000, "RUB".to_owned())
+        .await
+        .expect("subscription should create");
     state
         .server_store
         .update_server_audio_bitrate(&server_uuid, &user_id, 48_000)
@@ -267,6 +278,180 @@ async fn joining_server_voice_room_returns_server_audio_bitrate() {
 }
 
 #[tokio::test]
+async fn join_waits_for_in_flight_quality_change_and_uses_committed_values() {
+    let state = state();
+    let (user, user_id) = registered_user(&state).await;
+    let (server_id, room_id) = create_room(&state, &user_id, "voice", ServerRoomKind::Voice).await;
+    let server_uuid = uuid::Uuid::parse_str(&server_id).expect("server id should be uuid");
+    state
+        .server_store
+        .update_server_audio_bitrate(&server_uuid, &user_id, 64_000)
+        .await
+        .expect("bitrate should update");
+
+    // Незавершённое изменение качества: подписка коммитится под блокировкой
+    // очереди сервера до публикации результата. Join должен дождаться её
+    // завершения и использовать уже выверенный уровень.
+    let _quality = state.server_quality_changes.lock(server_uuid).await;
+    state
+        .subscription_store
+        .create_active(server_uuid, user_id, 1_000, "RUB".to_owned())
+        .await
+        .expect("subscription should commit");
+
+    let join_state = state.clone();
+    let join_user = user.clone();
+    let join_user_id = user_id;
+    let mut join = tokio::spawn(async move {
+        join_room(
+            &join_state,
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            &join_user,
+            &join_user_id,
+            JoinVoiceRoom {
+                microphone_enabled: true,
+                server_id: server_id.clone(),
+                room_id: room_id.clone(),
+                voice_protocol_version: 4,
+                device_kind: cheenhub_contracts::realtime::VoiceDeviceKind::Desktop,
+                confirm_disconnect_other_devices: false,
+            },
+        )
+        .await
+    });
+
+    // Join не завершится, пока удерживается блокировка качества сервера.
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut join).await;
+    assert!(
+        early.is_err(),
+        "join не должен обгонять незавершённое изменение качества сервера"
+    );
+    drop(_quality);
+
+    let snapshot = join
+        .await
+        .expect("задача join должна завершиться")
+        .expect("join должна успешно пройти");
+
+    // После коммита подписки сервер на уровне 1: сохранённый 64_000 режется до 48_000.
+    assert_eq!(snapshot.audio_bitrate_bps, Some(48_000));
+    assert_eq!(
+        snapshot.limits,
+        Some(cheenhub_contracts::ServerLimits {
+            audio_bitrate_max_bps: 48_000,
+            camera_bitrate_max_bps: 1_200_000,
+            screen_share_bitrate_max_bps: 2_500_000,
+        })
+    );
+}
+
+#[tokio::test]
+async fn join_response_carries_effective_bitrate_and_limits() {
+    let state = state();
+    let (user, user_id) = registered_user(&state).await;
+    let (server_id, room_id) = create_room(&state, &user_id, "tier", ServerRoomKind::Voice).await;
+    let server_uuid = uuid::Uuid::parse_str(&server_id).expect("server id should be uuid");
+    state
+        .server_store
+        .update_server_audio_bitrate(&server_uuid, &user_id, 64_000)
+        .await
+        .expect("bitrate should update");
+
+    let snapshot = join_room(
+        &state,
+        uuid::Uuid::new_v4(),
+        uuid::Uuid::new_v4(),
+        &user,
+        &user_id,
+        JoinVoiceRoom {
+            microphone_enabled: true,
+            server_id: server_id.clone(),
+            room_id: room_id.clone(),
+            voice_protocol_version: 4,
+            device_kind: cheenhub_contracts::realtime::VoiceDeviceKind::Desktop,
+            confirm_disconnect_other_devices: false,
+        },
+    )
+    .await
+    .expect("join should succeed");
+
+    // Без активных подписок сервер работает на уровне 0: сохранённый 64_000
+    // урезается до 32_000, и снимок несёт лимиты того же уровня.
+    assert_eq!(snapshot.audio_bitrate_bps, Some(32_000));
+    assert_eq!(
+        snapshot.limits,
+        Some(cheenhub_contracts::ServerLimits {
+            audio_bitrate_max_bps: 32_000,
+            camera_bitrate_max_bps: 700_000,
+            screen_share_bitrate_max_bps: 1_500_000,
+        })
+    );
+}
+
+#[tokio::test]
+async fn video_limit_updates_without_rejoin() {
+    use crate::features::voice_chat::media::video_bitrate_limit_for;
+    use cheenhub_contracts::realtime::VoiceDeviceKind;
+    use uuid::Uuid;
+
+    let state = state();
+    let (user, user_id) = registered_user(&state).await;
+    let (server_id, room_id) = create_room(&state, &user_id, "tier", ServerRoomKind::Voice).await;
+    let server_uuid = Uuid::parse_str(&server_id).unwrap();
+    state
+        .subscription_store
+        .create_active(server_uuid, user_id, 1_000, "RUB".into())
+        .await
+        .unwrap();
+    let request = JoinVoiceRoom {
+        microphone_enabled: true,
+        server_id,
+        room_id,
+        voice_protocol_version: 4,
+        device_kind: VoiceDeviceKind::Desktop,
+        confirm_disconnect_other_devices: false,
+    };
+    let stream_id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    let snapshot = join_room(
+        &state,
+        stream_id,
+        session_id,
+        &user,
+        &user_id,
+        request.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot.limits.unwrap().camera_bitrate_max_bps, 1_200_000);
+
+    crate::features::server_subscriptions::application::cancel_for_deleted_account(
+        &state, &user_id,
+    )
+    .await
+    .unwrap();
+    let presence = state
+        .voice_presence_store
+        .presence_for_stream(&stream_id, &user_id)
+        .unwrap();
+
+    assert_eq!(
+        video_bitrate_limit_for(&presence, "camera")
+            .unwrap()
+            .max_bitrate_bps,
+        700_000
+    );
+    assert_eq!(presence.session_id, session_id);
+    assert_eq!(
+        video_bitrate_limit_for(&presence, "screen")
+            .unwrap()
+            .max_bitrate_bps,
+        1_500_000
+    );
+}
+
+#[tokio::test]
 async fn failed_post_join_lookup_removes_rejected_presence() {
     use crate::features::voice_chat::infrastructure::{
         VoicePresence, VoicePresenceTarget, VoicePresenceTargetKind,
@@ -282,6 +467,8 @@ async fn failed_post_join_lookup_removes_rejected_presence() {
     state
         .voice_presence_store
         .join(VoicePresence {
+            video_limits: None,
+            microphone_budget: Default::default(),
             microphone_enabled: true,
             output_muted: false,
             realtime_stream_id: stream_id,
@@ -341,6 +528,8 @@ async fn deleted_join_target_still_notifies_replaced_room() {
         )
         .await;
     let old = VoicePresence {
+        video_limits: None,
+        microphone_budget: Default::default(),
         microphone_enabled: true,
         output_muted: false,
         realtime_stream_id: old_stream,
@@ -366,6 +555,8 @@ async fn deleted_join_target_still_notifies_replaced_room() {
     let replaced = state
         .voice_presence_store
         .join(VoicePresence {
+            video_limits: None,
+            microphone_budget: Default::default(),
             microphone_enabled: true,
             output_muted: false,
             realtime_stream_id: stream_id,
@@ -408,5 +599,53 @@ async fn deleted_join_target_still_notifies_replaced_room() {
             .active_voice_connection_count()
             .await,
         0
+    );
+}
+
+#[tokio::test]
+async fn deleting_room_during_join_rejects_presence_and_preserves_the_server() {
+    let state = state();
+    let (user, user_id) = registered_user(&state).await;
+    let (server_id, room_id) = create_room(&state, &user_id, "race", ServerRoomKind::Voice).await;
+    let server_uuid = uuid::Uuid::parse_str(&server_id).unwrap();
+    let room_uuid = uuid::Uuid::parse_str(&room_id).unwrap();
+    let quality = state.server_quality_changes.lock(server_uuid).await;
+    let stream_id = uuid::Uuid::new_v4();
+    let join = join_room(
+        &state,
+        stream_id,
+        uuid::Uuid::new_v4(),
+        &user,
+        &user_id,
+        serde_json::from_value(serde_json::json!({ "server_id": server_id, "room_id": room_id }))
+            .unwrap(),
+    );
+    tokio::pin!(join);
+    assert!(futures_util::poll!(&mut join).is_pending());
+
+    state
+        .server_store
+        .delete_server_room(&server_uuid, &room_uuid)
+        .await
+        .unwrap();
+    drop(quality);
+
+    assert!(matches!(
+        join.await,
+        Err(super::super::VoiceChatApplicationError::NotFound(_))
+    ));
+    assert!(
+        state
+            .voice_presence_store
+            .presence_for_stream(&stream_id, &user_id)
+            .is_none()
+    );
+    assert!(
+        state
+            .server_store
+            .find_server(&server_uuid)
+            .await
+            .unwrap()
+            .is_some()
     );
 }

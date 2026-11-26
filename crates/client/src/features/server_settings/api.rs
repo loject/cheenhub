@@ -1,5 +1,6 @@
 //! Server settings REST client helpers.
 
+use cheenhub_contracts::ServerTierResponse;
 use cheenhub_contracts::rest::{
     ServerSummary, ServerSystemAccountResponse, ServerVoiceSettings, UpdateServerAvatarResponse,
     UpdateServerRequest, UpdateServerResponse, UpdateServerSystemAccountRequest,
@@ -136,6 +137,25 @@ pub(super) async fn update_voice_settings(
     if response.status().is_success() {
         return response
             .json::<ServerVoiceSettings>()
+            .await
+            .map_err(|_| "Не удалось прочитать ответ сервера.".to_owned());
+    }
+
+    Err(auth_api::read_error(response).await)
+}
+
+/// Загружает уровень тарифа сервера и лимиты качества для него.
+pub(super) async fn get_tier(server_id: String) -> Result<ServerTierResponse, String> {
+    let access_token = auth_api::fresh_access_token().await?;
+    let response = auth_api::get(&format!("/servers/{server_id}/tier"))
+        .header("Authorization", &format!("Bearer {access_token}"))
+        .send()
+        .await
+        .map_err(|_| "Не удалось связаться с сервером.".to_owned())?;
+
+    if response.status().is_success() {
+        return response
+            .json::<ServerTierResponse>()
             .await
             .map_err(|_| "Не удалось прочитать ответ сервера.".to_owned());
     }

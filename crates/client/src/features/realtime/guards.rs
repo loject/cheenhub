@@ -8,7 +8,7 @@ use cheenhub_contracts::realtime::{
     ControlKind, RealtimeEnvelope, RealtimeKind, RealtimeModule, Rejected, RejectionCode,
 };
 use dioxus::prelude::{debug, warn};
-use futures_channel::oneshot;
+use futures_channel::{mpsc, oneshot};
 use futures_util::lock::Mutex;
 use uuid::Uuid;
 use web_transport::SendStream;
@@ -26,6 +26,41 @@ pub(super) struct PendingRequest {
 
 pub(super) type PendingRequests = Rc<RefCell<HashMap<PendingKey, PendingRequest>>>;
 
+type StreamClosureListeners = Rc<RefCell<Vec<(RealtimeModule, mpsc::UnboundedSender<()>)>>>;
+
+/// Уведомления об удалении конкретного постоянного потока из кеша.
+#[derive(Clone, Default)]
+pub(super) struct StreamClosures {
+    listeners: StreamClosureListeners,
+}
+
+impl StreamClosures {
+    pub(super) fn subscribe(&self, module: RealtimeModule) -> mpsc::UnboundedReceiver<()> {
+        let (sender, receiver) = mpsc::unbounded();
+        let mut listeners = self.listeners.borrow_mut();
+        let before = listeners.len();
+        listeners.retain(|(_, sender)| !sender.is_closed());
+        if listeners.len() != before {
+            debug!(
+                removed = before - listeners.len(),
+                "pruned closed realtime stream listeners"
+            );
+        }
+        listeners.push((module, sender));
+        receiver
+    }
+
+    fn notify(&self, module: RealtimeModule) {
+        self.listeners.borrow_mut().retain(|(subscribed, sender)| {
+            if *subscribed == module {
+                sender.unbounded_send(()).is_ok()
+            } else {
+                !sender.is_closed()
+            }
+        });
+    }
+}
+
 /// Запись кеша с собственной идентичностью для изолированной очистки.
 #[derive(Clone)]
 pub(super) struct CachedStream {
@@ -33,6 +68,8 @@ pub(super) struct CachedStream {
     pub id: Uuid,
     /// Последовательно записываемая половина двунаправленного потока.
     pub send: Rc<Mutex<SendStream>>,
+    /// Получатели уведомлений о закрытии этого экземпляра.
+    pub(super) closures: StreamClosures,
 }
 
 pub(super) type ModuleStreams = Rc<Mutex<HashMap<RealtimeModule, CachedStream>>>;
@@ -138,8 +175,8 @@ pub(super) async fn remove_cached_stream(
     let should_remove = streams
         .get(&module)
         .is_some_and(|current| Rc::ptr_eq(&current.send, &stream));
-    if should_remove {
-        streams.remove(&module);
+    if should_remove && let Some(removed) = streams.remove(&module) {
+        removed.closures.notify(module);
     }
 }
 
@@ -197,8 +234,8 @@ fn remove_cached_stream_now(
     let should_remove = streams
         .get(&module)
         .is_some_and(|current| Rc::ptr_eq(&current.send, stream));
-    if should_remove {
-        streams.remove(&module);
+    if should_remove && let Some(removed) = streams.remove(&module) {
+        removed.closures.notify(module);
     }
 
     should_remove

@@ -7,6 +7,7 @@ pub mod error;
 pub mod host_settings;
 pub mod privacy;
 pub mod push_notifications;
+pub mod server_subscriptions;
 pub mod servers;
 pub mod social;
 
@@ -43,6 +44,7 @@ pub use privacy::{
     ListBlockedUsersResponse, UserPrivacySettings,
 };
 pub use push_notifications::{PushPlatform, UpsertPushInstallationRequest};
+pub use server_subscriptions::CreateServerSubscriptionRequest;
 pub use servers::{
     AcceptServerInviteResponse, CreateServerInviteRequest, CreateServerInviteResponse,
     CreateServerRequest, CreateServerResponse, CreateServerRoomRequest, CreateServerRoomResponse,

@@ -1,9 +1,26 @@
 //! Общие заготовки видеокадров и присутствия для тестов политики и активности.
 
 use cheenhub_contracts::media::{MediaCodec, MediaDatagram, MediaDatagramKind};
+use cheenhub_contracts::video_presets::{VideoBitrateLimit, VideoStreamSource};
 use uuid::Uuid;
 
 use crate::features::voice_chat::infrastructure::{VoicePresence, VoicePresenceTargetKind};
+
+/// Локальная проверка уровня 0: предел видеокамеры 700_000 бит/с.
+pub(crate) fn level_0_camera_limit() -> VideoBitrateLimit {
+    VideoBitrateLimit {
+        source: VideoStreamSource::Camera,
+        max_bitrate_bps: 700_000,
+    }
+}
+
+/// Локальная проверка уровня 0: предел демонстрации экрана 1_500_000 бит/с.
+pub(crate) fn level_0_screen_limit() -> VideoBitrateLimit {
+    VideoBitrateLimit {
+        source: VideoStreamSource::ScreenShare,
+        max_bitrate_bps: 1_500_000,
+    }
+}
 
 /// Собирает допустимый ключевой кадр заданного вида для указанной комнаты.
 pub(crate) fn key_frame_datagram(kind: MediaDatagramKind, room_id: Uuid) -> MediaDatagram {
@@ -41,6 +58,8 @@ pub(crate) fn screen_datagram(room_id: Uuid) -> MediaDatagram {
 /// Собирает присутствие сессии в комнате для проверки очистки источников.
 pub(crate) fn presence(session_id: Uuid, room_id: Uuid) -> VoicePresence {
     VoicePresence {
+        video_limits: None,
+        microphone_budget: Default::default(),
         microphone_enabled: true,
         output_muted: false,
         realtime_stream_id: Uuid::new_v4(),

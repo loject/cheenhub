@@ -40,7 +40,10 @@ async fn pages_follow_registration_order_and_skip_finalized_accounts() {
         )
         .await
         .unwrap();
-    store.finalize_expired_account_deletions(now).await.unwrap();
+    store
+        .finalize_account_deletion(&deleted.id, now)
+        .await
+        .unwrap();
 
     let first = store.list_registered_users(0, 1).await.unwrap();
     let second = store.list_registered_users(1, 1).await.unwrap();

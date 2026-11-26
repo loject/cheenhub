@@ -27,7 +27,8 @@ async fn prepared_websocket_envelope_reports_full_outbound_queue() {
     sender
         .try_send(WebSocketOutbound::Datagram(Bytes::from_static(b"occupied")))
         .expect("очередь принимает первое сообщение");
-    let sink = EnvelopeSink::websocket(sender);
+    let (signal, receiver) = watch::channel(None);
+    let sink = EnvelopeSink::websocket(sender).with_disconnect(signal);
     let prepared = PreparedEnvelope::new(
         RealtimeModule::Network,
         RealtimeKind::Network(NetworkKind::Ping),
@@ -41,6 +42,10 @@ async fn prepared_websocket_envelope_reports_full_outbound_queue() {
             .to_string()
             .contains("outbound queue is full")
     );
+    assert_eq!(
+        *receiver.borrow(),
+        Some(DisconnectReason::ReliableDeliveryFailed)
+    );
 }
 
 #[tokio::test]
@@ -49,7 +54,8 @@ async fn websocket_envelope_reports_full_outbound_queue() {
     sender
         .try_send(WebSocketOutbound::Datagram(Bytes::from_static(b"occupied")))
         .expect("очередь принимает первое сообщение");
-    let sink = EnvelopeSink::websocket(sender);
+    let (signal, receiver) = watch::channel(None);
+    let sink = EnvelopeSink::websocket(sender).with_disconnect(signal);
     let envelope = RealtimeEnvelope::new(
         RealtimeModule::Network,
         RealtimeKind::Network(NetworkKind::Ping),
@@ -64,6 +70,10 @@ async fn websocket_envelope_reports_full_outbound_queue() {
         .expect_err("переполненная очередь отклоняет надёжное сообщение");
 
     assert!(error.to_string().contains("outbound queue is full"));
+    assert_eq!(
+        *receiver.borrow(),
+        Some(DisconnectReason::ReliableDeliveryFailed)
+    );
 }
 
 #[tokio::test]
@@ -83,4 +93,82 @@ async fn websocket_datagram_is_dropped_when_outbound_queue_is_full() {
     };
     assert_eq!(bytes, Bytes::from_static(b"first"));
     assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn closed_writer_invalidates_transport() {
+    let (sender, receiver) = mpsc::channel(1);
+    drop(receiver);
+    let (signal, disconnect) = watch::channel(None);
+    let sink = EnvelopeSink::websocket(sender).with_disconnect(signal);
+    let prepared = PreparedEnvelope::new(
+        RealtimeModule::Network,
+        RealtimeKind::Network(NetworkKind::Ping),
+        Ping { sent_at_ms: 1 },
+    )
+    .unwrap();
+
+    assert!(sink.send_prepared_envelope(&prepared).await.is_err());
+    assert_eq!(
+        *disconnect.borrow(),
+        Some(DisconnectReason::ReliableDeliveryFailed)
+    );
+}
+
+#[tokio::test]
+async fn successful_reliable_write_does_not_invalidate_transport() {
+    let (sender, mut receiver) = mpsc::channel(1);
+    let (signal, disconnect) = watch::channel(None);
+    let sink = EnvelopeSink::websocket(sender).with_disconnect(signal);
+    let prepared = PreparedEnvelope::new(
+        RealtimeModule::Network,
+        RealtimeKind::Network(NetworkKind::Ping),
+        Ping { sent_at_ms: 1 },
+    )
+    .unwrap();
+
+    sink.send_prepared_envelope(&prepared).await.unwrap();
+
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(WebSocketOutbound::PreparedEnvelope(_))
+    ));
+    assert_eq!(*disconnect.borrow(), None);
+}
+
+#[tokio::test]
+async fn datagram_overflow_keeps_shared_transport_valid() {
+    let (sender, _receiver) = mpsc::channel(1);
+    let (signal, disconnect) = watch::channel(None);
+    let _reliable = EnvelopeSink::websocket(sender.clone()).with_disconnect(signal);
+    let datagrams = DatagramSink::websocket(sender);
+
+    datagrams
+        .send_datagram(Bytes::from_static(b"first"))
+        .await
+        .unwrap();
+    datagrams
+        .send_datagram(Bytes::from_static(b"discarded"))
+        .await
+        .unwrap();
+
+    assert_eq!(*disconnect.borrow(), None);
+}
+
+#[tokio::test]
+async fn stalled_reliable_write_invalidates_transport() {
+    let (sender, _receiver) = mpsc::channel(1);
+    let (signal, disconnect) = watch::channel(None);
+    let sink = EnvelopeSink::websocket(sender).with_disconnect(signal);
+
+    let error = sink
+        .reliable_write(std::future::pending())
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("timed out"));
+    assert_eq!(
+        *disconnect.borrow(),
+        Some(DisconnectReason::ReliableDeliveryFailed)
+    );
 }

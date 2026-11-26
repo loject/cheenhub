@@ -128,11 +128,14 @@ impl MicrophoneSession for BrowserMicrophoneSession {
         &self,
         bitrate_bps: u32,
     ) -> LocalBoxFuture<'static, Result<(), MicrophoneError>> {
-        self.bitrate_bps.set(bitrate_bps);
-        if let Some(uplink) = &self.uplink {
-            uplink.set_bitrate_bps(bitrate_bps);
+        let result = self
+            .uplink
+            .as_ref()
+            .map_or(Ok(()), |uplink| uplink.set_bitrate_bps(bitrate_bps));
+        if result.is_ok() {
+            self.bitrate_bps.set(bitrate_bps);
         }
-        async move { Ok(()) }.boxed_local()
+        futures_util::future::ready(result).boxed_local()
     }
 
     fn set_denoise_mode(

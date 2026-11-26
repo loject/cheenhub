@@ -92,6 +92,11 @@ impl AndroidCameraSession {
     }
 }
 impl CameraSession for AndroidCameraSession {
+    fn set_bitrate_bps(&self, bitrate_bps: u32) -> Result<(), CameraError> {
+        self.encoder
+            .set_bitrate_bps(bitrate_bps)
+            .map_err(|error| CameraError::new(error.to_string()))
+    }
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), CameraError>> {
         self.stopped.set(true);
         let capture = self.capture.clone();

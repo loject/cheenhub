@@ -12,7 +12,10 @@ use super::infrastructure::{InMemoryVoicePresenceStore, VoicePresence};
 use super::media::MediaDatagramHeader;
 use vp9::parse_key_frame_dimensions;
 
+mod audio;
+mod budget;
 mod fragment;
+mod quality;
 mod vp9;
 use fragment::{FragmentState, frame_fragment};
 
@@ -46,6 +49,7 @@ pub(super) enum VideoDropReason {
 #[derive(Default)]
 pub(super) struct VideoPublicationTracker {
     publications: Vec<VideoPublication>,
+    retained_budgets: Vec<budget::RetainedBudget>,
 }
 
 impl VideoPublicationTracker {
@@ -219,20 +223,14 @@ impl VideoPublicationTracker {
             // Только что прошедший проверку кадр продлевает активность источника;
             // повторные и отклонённые пакеты возвращаются выше без обновления времени.
             publication.last_forward_at = Some(now);
+            if frame.kind == MediaDatagramKind::ScreenFrame {
+                publication.screen_started = true;
+            }
         }
         decision
     }
 
-    pub(super) fn remove_presences(&mut self, removed: &[VoicePresence]) {
-        self.publications.retain(|publication| {
-            !removed.iter().any(|presence| {
-                publication.key.session_id == presence.session_id
-                    && publication.key.room_id == presence.room_id
-            })
-        });
-    }
-
-    /// Сбрасывает состояние остановленного источника, сохраняя его бюджет до выхода из комнаты.
+    /// Сбрасывает состояние остановленного источника, сохраняя его бюджет.
     pub(super) fn remove_source(
         &mut self,
         session_id: Uuid,
@@ -249,6 +247,8 @@ impl VideoPublicationTracker {
             publication.fragment_bytes_seen.clear();
             publication.highest_sequence = None;
             publication.last_forward_at = None;
+            publication.system_audio.clear_track();
+            publication.screen_started = false;
         }
     }
 
@@ -280,29 +280,31 @@ impl InMemoryVoicePresenceStore {
         &self,
         session_id: Uuid,
         datagram: &MediaDatagram,
-        bitrate_limit: VideoBitrateLimit,
+        presence: &VoicePresence,
     ) -> VideoAdmission {
-        self.video_publications
-            .lock()
-            .await
-            .inspect(session_id, datagram, bitrate_limit)
+        let mut tracker = self.video_publications.lock().await;
+        let Some((current, limit)) = self.current_video_limit(presence, datagram.kind) else {
+            return VideoAdmission::Drop(VideoDropReason::SourceNotAllowed);
+        };
+        tracker.prepare_publication(&current, datagram.kind, Instant::now());
+        tracker.inspect(session_id, datagram, limit)
     }
 
-    /// Применяет video policy к payload из исходного WebTransport-буфера.
+    /// Проверяет payload по актуальному лимиту под блокировкой медиаполитики.
     pub(super) async fn inspect_video_payload(
         &self,
         session_id: Uuid,
         header: &MediaDatagramHeader,
         payload: &[u8],
-        bitrate_limit: VideoBitrateLimit,
+        presence: &VoicePresence,
     ) -> VideoAdmission {
-        self.video_publications.lock().await.inspect_header_at(
-            session_id,
-            header,
-            payload,
-            bitrate_limit,
-            Instant::now(),
-        )
+        let mut tracker = self.video_publications.lock().await;
+        let Some((current, limit)) = self.current_video_limit(presence, header.kind) else {
+            return VideoAdmission::Drop(VideoDropReason::SourceNotAllowed);
+        };
+        let now = Instant::now();
+        tracker.prepare_publication(&current, header.kind, now);
+        tracker.inspect_header_at(session_id, header, payload, limit, now)
     }
 
     /// Сбрасывает остановленный видеоисточник, сохраняя учёт его бюджета.
@@ -338,12 +340,14 @@ struct VideoPublicationKey {
 struct VideoPublication {
     key: VideoPublicationKey,
     has_key_frame: bool,
-    budget_bits: Option<i128>,
-    last_budget_update: Instant,
+    budget: budget::VideoBudget,
     recent_decisions: Vec<(u64, VideoAdmission)>,
     highest_sequence: Option<u64>,
     fragment_bytes_seen: Vec<(u64, FragmentState)>,
     last_forward_at: Option<Instant>,
+    system_audio: audio::SystemAudioAdmission,
+    screen_started: bool,
+    server_id: Option<Uuid>,
 }
 
 impl VideoPublication {
@@ -351,12 +355,14 @@ impl VideoPublication {
         Self {
             key,
             has_key_frame: false,
-            budget_bits: None,
-            last_budget_update: now,
+            budget: budget::VideoBudget::new(now),
             recent_decisions: Vec::new(),
             highest_sequence: None,
             fragment_bytes_seen: Vec::new(),
             last_forward_at: None,
+            system_audio: Default::default(),
+            screen_started: false,
+            server_id: None,
         }
     }
 
@@ -400,17 +406,8 @@ impl VideoPublication {
         }
 
         let capacity_bits = i128::from(max_bitrate_bps) * i128::from(VIDEO_BURST_SECONDS);
-        let elapsed_ns = now
-            .saturating_duration_since(self.last_budget_update)
-            .as_nanos();
-        let replenished_bits =
-            elapsed_ns.saturating_mul(u128::from(max_bitrate_bps)) / 1_000_000_000;
-        let budget = self.budget_bits.unwrap_or(capacity_bits);
-        let available_bits = budget
-            .saturating_add(i128::try_from(replenished_bits).unwrap_or(i128::MAX))
-            .min(capacity_bits);
-        self.last_budget_update = now;
-        self.budget_bits = Some(available_bits);
+        self.budget.update_rate(max_bitrate_bps, now);
+        let available_bits = self.budget.bits.expect("video budget initialized");
 
         let required_bits = i128::try_from(frame_bytes)
             .unwrap_or(i128::MAX)
@@ -434,7 +431,7 @@ impl VideoPublication {
         if remaining < 0 {
             tracing::debug!(session_id = %self.key.session_id, room_id = %self.key.room_id, kind = ?self.key.kind, debt_bits = -remaining, "video recovery keyframe borrowed bitrate budget");
         }
-        self.budget_bits = Some(remaining);
+        self.budget.bits = Some(remaining);
         self.has_key_frame = true;
         VideoAdmission::Forward
     }

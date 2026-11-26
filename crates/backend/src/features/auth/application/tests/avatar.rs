@@ -79,6 +79,8 @@ async fn avatar_upload_updates_active_voice_presence() {
     state
         .voice_presence_store
         .join(VoicePresence {
+            video_limits: None,
+            microphone_budget: Default::default(),
             microphone_enabled: true,
             output_muted: false,
             realtime_stream_id: Uuid::new_v4(),

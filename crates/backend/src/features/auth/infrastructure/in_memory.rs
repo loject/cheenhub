@@ -54,8 +54,24 @@ impl AuthStore for InMemoryAuthStore {
         super::in_memory_deletion::restore_account(&self.state, token_hash, now)
     }
 
-    async fn finalize_expired_account_deletions(&self, now: DateTime<Utc>) -> anyhow::Result<u64> {
-        super::in_memory_deletion::finalize_expired_account_deletions(&self.state, now)
+    async fn expired_account_deletion_ids(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<Uuid>> {
+        super::in_memory_deletion::expired_account_deletion_ids(&self.state, now)
+    }
+
+    async fn claim_account_finalization(
+        &self,
+        user_id: &Uuid,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<bool> {
+        super::in_memory_deletion::claim_account_finalization(&self.state, user_id, now)
+    }
+
+    async fn finalize_account_deletion(
+        &self,
+        user_id: &Uuid,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<bool> {
+        super::in_memory_deletion::finalize_account_deletion(&self.state, user_id, now)
     }
 
     async fn insert_desktop_oauth_attempt(

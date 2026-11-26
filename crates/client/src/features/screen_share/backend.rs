@@ -6,10 +6,10 @@ use std::{
     rc::Rc,
 };
 
+use crate::features::limits::DEFAULT_SCREEN_SHARE_BITRATE_BPS;
 use crate::features::video_encoding::VideoEncoderConfig;
-use cheenhub_contracts::video_presets::{
-    SCREEN_SHARE_BITRATE_LIMIT, VideoEncodingSettings, VideoStreamSource,
-};
+use cheenhub_contracts::ServerLimits;
+use cheenhub_contracts::video_presets::{VideoEncodingSettings, VideoStreamSource};
 use futures_util::future::LocalBoxFuture;
 
 /// Callback, вызываемый для каждого закодированного кадра экрана.
@@ -193,12 +193,24 @@ impl ScreenShareConfig {
     }
 }
 
+impl ScreenShareConfig {
+    /// Настраивает предельное битрейтное значение конфигурации из серверных лимитов.
+    ///
+    /// При отсутствии лимитов конфигурация остаётся на DM-fallback значениях.
+    pub(crate) fn with_limits(mut self, limits: Option<ServerLimits>) -> Self {
+        if let Some(limits) = limits {
+            self.max_bitrate_bps = limits.screen_share_bitrate_max_bps;
+        }
+        self
+    }
+}
+
 impl Default for ScreenShareConfig {
     fn default() -> Self {
         Self {
             codec: ScreenShareCodec::Vp9,
-            max_bitrate_bps: SCREEN_SHARE_BITRATE_LIMIT.max_bitrate_bps,
-            automatic_bitrate_bps: SCREEN_SHARE_BITRATE_LIMIT.max_bitrate_bps,
+            max_bitrate_bps: DEFAULT_SCREEN_SHARE_BITRATE_BPS,
+            automatic_bitrate_bps: DEFAULT_SCREEN_SHARE_BITRATE_BPS,
         }
     }
 }
@@ -319,6 +331,9 @@ pub(crate) enum ScreenShareStatus {
 
 /// Активная сессия демонстрации экрана.
 pub(crate) trait ScreenShareSession {
+    /// Запрашивает новый целевой битрейт в битах в секунду без перезапуска захвата.
+    fn set_bitrate_bps(&self, bitrate_bps: u32) -> Result<(), ScreenShareError>;
+
     /// Передаёт единственному отправителю ограниченную очередь системного аудио.
     ///
     /// `None` означает отсутствие аудио или уже полученную очередь. Нативный захват

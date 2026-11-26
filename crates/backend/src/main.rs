@@ -19,6 +19,7 @@ type Stores = (
     Arc<dyn features::auth::infrastructure::AuthStore>,
     Arc<dyn features::host_settings::infrastructure::HostSettingsStore>,
     Arc<dyn features::servers::infrastructure::ServerStore>,
+    Arc<dyn features::server_subscriptions::infrastructure::ServerSubscriptionStore>,
     Arc<dyn features::social::infrastructure::SocialStore>,
     Arc<dyn features::text_chat::infrastructure::TextChatStore>,
     Arc<dyn features::text_chat::infrastructure::ChatAttachmentObjectStore>,
@@ -77,6 +78,7 @@ async fn main() -> anyhow::Result<()> {
         auth_store,
         host_settings_store,
         server_store,
+        subscription_store,
         social_store,
         text_chat_store,
         chat_attachment_object_store,
@@ -127,6 +129,9 @@ async fn main() -> anyhow::Result<()> {
                 Arc::new(features::servers::infrastructure::PostgresServerStore::new(
                     database.clone(),
                 )),
+                Arc::new(features::server_subscriptions::infrastructure::PostgresServerSubscriptionStore::new(
+                    database.clone(),
+                )),
                 Arc::new(features::social::infrastructure::PostgresSocialStore::new(
                     database.clone(),
                 )),
@@ -156,6 +161,7 @@ async fn main() -> anyhow::Result<()> {
                     features::host_settings::infrastructure::InMemoryHostSettingsStore::default(),
                 ),
                 Arc::new(features::servers::infrastructure::InMemoryServerStore::default()),
+                Arc::new(features::server_subscriptions::infrastructure::InMemoryServerSubscriptionStore::default()),
                 Arc::new(features::social::infrastructure::InMemorySocialStore::default()),
                 Arc::new(features::text_chat::infrastructure::InMemoryTextChatStore::default()),
                 chat_attachment_object_store,
@@ -181,6 +187,12 @@ async fn main() -> anyhow::Result<()> {
         gmail_oauth_client_secret_fallback_configured = config.google_oauth_client_secret.is_some(),
         "auth email transport will be selected dynamically from host settings"
     );
+    if config.enable_temporary_subscriptions_api {
+        tracing::info!(
+            env_var = "CHEENHUB_ENABLE_TEMPORARY_SUBSCRIPTIONS_API",
+            "temporary subscriptions REST API is enabled; unpaid subscription creation and cancellation are reachable until the flag is turned off"
+        );
+    }
     let host_metrics = Arc::new(
         features::host_settings::metrics_monitor::HostMetricsMonitor::new(
             config.metrics_proxy_url.clone(),
@@ -194,6 +206,8 @@ async fn main() -> anyhow::Result<()> {
         host_metrics: host_metrics.clone(),
         host_logs,
         server_store,
+        subscription_store,
+        server_quality_changes: Arc::new(Default::default()),
         social_store,
         text_chat_store,
         chat_attachment_object_store,
@@ -226,7 +240,7 @@ async fn main() -> anyhow::Result<()> {
         password_reset_token_lifetime_minutes: config.password_reset_token_lifetime_minutes,
     };
     features::social::presence::spawn_presence_updates(state.clone()).await;
-    let app = http::router(state.clone());
+    let app = http::router(state.clone(), config.enable_temporary_subscriptions_api);
     features::host_settings::log_settings::restore(&state).await;
     let host_activity_monitor = Arc::new(
         features::host_settings::activity_monitor::HostActivityMonitor::new(state.clone()),

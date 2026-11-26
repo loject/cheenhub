@@ -9,6 +9,7 @@ const KEY_FRAME_INTERVAL_US: u64 = 2_000_000;
 /// Encoder одного capture worker; FFmpeg-контекст освобождается вместе с ним.
 pub(super) struct WindowsVp9Encoder {
     encoder: Option<Vp9Encoder>,
+    pending: Option<(u32, Vp9Encoder)>,
     width: u32,
     height: u32,
     duration_us: u32,
@@ -23,6 +24,7 @@ impl WindowsVp9Encoder {
     pub(super) fn new(width: u32, height: u32, bitrate_bps: u32, fps: u32) -> Result<Self, String> {
         Ok(Self {
             encoder: Some(Vp9Encoder::new(width, height, fps, bitrate_bps)?),
+            pending: None,
             width,
             height,
             duration_us: 1_000_000 / fps,
@@ -35,7 +37,10 @@ impl WindowsVp9Encoder {
 
     /// Завершает прежний контекст и возвращает отложенные пакеты до смены размеров.
     pub(super) fn finish_for_resize(&mut self) -> Result<Vec<EncodedVideoFrame>, String> {
-        let old = self.encoder.take().ok_or("VP9 encoder уже закрыт")?;
+        self.pending = None;
+        let Some(old) = self.encoder.take() else {
+            return Ok(Vec::new());
+        };
         let packets = old.finish()?;
         self.wrap_packets(packets)
     }
@@ -59,6 +64,66 @@ impl WindowsVp9Encoder {
         self.last_key_frame_us = None;
         self.awaiting_first_key_frame = true;
         Ok(())
+    }
+
+    /// Готовит новый контекст при открытом старом и сохраняет его до ключевого кадра.
+    /// Если аппаратный encoder задерживает первый пакет, вызывающий временно не
+    /// отправляет старые кадры, чтобы не нарушить порядок timestamps при переключении.
+    pub(super) fn replace_bitrate(
+        &mut self,
+        frame: &I420Frame,
+        timestamp_us: u64,
+        bitrate_bps: u32,
+        fps: u32,
+    ) -> Result<Option<Vec<EncodedVideoFrame>>, String> {
+        if self
+            .pending
+            .as_ref()
+            .is_none_or(|(bitrate, _)| *bitrate != bitrate_bps)
+        {
+            self.pending = None;
+            let replacement = match Vp9Encoder::new(self.width, self.height, fps, bitrate_bps) {
+                Ok(encoder) => encoder,
+                Err(error) => {
+                    dioxus::logger::tracing::warn!(%error, bitrate_bps, "parallel VP9 initialization failed; replacing encoder sequentially");
+                    self.encoder = None;
+                    Vp9Encoder::new(self.width, self.height, fps, bitrate_bps)?
+                }
+            };
+            self.pending = Some((bitrate_bps, replacement));
+        }
+        let (_, replacement) = self.pending.as_mut().expect("pending encoder initialized");
+        let packets = match replacement.encode(&frame.bytes, timestamp_us, true) {
+            Ok(packets) => packets,
+            Err(error) => {
+                self.pending = None;
+                return Err(error);
+            }
+        };
+        let Some(first) = packets.iter().position(|packet| {
+            packet.key_frame
+                && self
+                    .last_timestamp_us
+                    .is_none_or(|last| packet.timestamp_us > last)
+        }) else {
+            return Ok(None);
+        };
+        let (_, replacement) = self.pending.take().expect("pending encoder initialized");
+        self.encoder = Some(replacement);
+        self.last_key_frame_us = Some(packets[first].timestamp_us);
+        self.awaiting_first_key_frame = true;
+        self.wrap_packets(packets.into_iter().skip(first).collect())
+            .map(Some)
+    }
+
+    /// Проверяет наличие действующего контекста для отмены переключения.
+    pub(super) fn has_active_encoder(&self) -> bool {
+        self.encoder.is_some()
+    }
+
+    /// Отменяет подготовку устаревшего битрейта при возврате к текущему.
+    pub(super) fn cancel_bitrate_change(&mut self) {
+        self.pending = None;
     }
 
     /// Передаёт I420 и возвращает готовые пакеты существующего медиаконтракта.

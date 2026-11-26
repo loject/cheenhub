@@ -10,6 +10,7 @@ use crate::features::auth::application::{register, register_with_google_oauth};
 use crate::features::auth::email::tests::TestAuthMailer;
 use crate::features::auth::infrastructure::InMemoryAuthStore;
 use crate::features::auth::security::{jwt, keys::AuthKeys, refresh_token};
+use crate::features::server_subscriptions::infrastructure::InMemoryServerSubscriptionStore;
 use crate::features::servers::infrastructure::InMemoryServerStore;
 use crate::features::social::infrastructure::InMemorySocialStore;
 use crate::features::text_chat::infrastructure::InMemoryTextChatStore;
@@ -108,6 +109,8 @@ pub(super) fn state_with_mailer() -> (AppState, Arc<TestAuthMailer>) {
         ),
         host_logs: Arc::new(crate::telemetry::HostLogHub::default()),
         server_store: Arc::new(InMemoryServerStore::default()),
+        subscription_store: Arc::new(InMemoryServerSubscriptionStore::default()),
+        server_quality_changes: Arc::new(Default::default()),
         social_store: Arc::new(InMemorySocialStore::default()),
         text_chat_store: Arc::new(InMemoryTextChatStore::default()),
         chat_attachment_object_store: Arc::new(

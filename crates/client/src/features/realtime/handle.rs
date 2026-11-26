@@ -25,7 +25,7 @@ use web_time::{Instant, SystemTime, UNIX_EPOCH};
 use web_transport::Session;
 
 use super::error::RealtimeError;
-use super::guards::{ModuleStreams, PendingRequests};
+use super::guards::{ModuleStreams, PendingRequests, StreamClosures};
 use super::inbound::{EventListeners, spawn_universal_reader};
 use super::status::{RealtimeConnectionStatus, RealtimeFallbackInfo, RealtimeTransportKind};
 use super::websocket::{WebSocketOutbound, WebSocketOutboundSender};
@@ -47,6 +47,7 @@ pub(crate) struct RealtimeHandle {
 struct RealtimeInner {
     session: Mutex<Option<ConnectedSession>>,
     streams: ModuleStreams,
+    stream_closures: StreamClosures,
     pending: PendingRequests,
     event_listeners: EventListeners,
     datagram_listeners: DatagramListeners,
@@ -140,6 +141,16 @@ impl RealtimeHandle {
         receiver
     }
 
+    /// Подписывается на потерю постоянного WebTransport-потока модуля.
+    ///
+    /// Закрытие всего транспорта по-прежнему сообщается через connection status.
+    pub(crate) fn subscribe_stream_closed(
+        &self,
+        module: RealtimeModule,
+    ) -> mpsc::UnboundedReceiver<()> {
+        self.inner.stream_closures.subscribe(module)
+    }
+
     /// Returns the current realtime connection status.
     pub(crate) fn connection_status(&self) -> RealtimeConnectionStatus {
         self.inner.connection_status.get()
@@ -192,6 +203,7 @@ pub(crate) fn create_handle() -> RealtimeHandle {
         inner: Rc::new(RealtimeInner {
             session: Mutex::new(None),
             streams: Rc::new(Mutex::new(HashMap::new())),
+            stream_closures: StreamClosures::default(),
             pending: Rc::new(RefCell::new(HashMap::new())),
             event_listeners: Rc::new(RefCell::new(Vec::new())),
             datagram_listeners: Rc::new(RefCell::new(Vec::new())),

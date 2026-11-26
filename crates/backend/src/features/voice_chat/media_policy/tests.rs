@@ -5,13 +5,13 @@ mod burst;
 mod fragmentation;
 mod screen_dimensions;
 pub(crate) mod support;
+mod tier_limits;
 
 use super::*;
 use crate::features::voice_chat::media::MediaDatagramHeader;
-use cheenhub_contracts::{
-    media::{MEDIA_DATAGRAM_FLAG_FRAGMENTED, MediaCodec, MediaDatagram},
-    video_presets::{CAMERA_BITRATE_LIMIT, SCREEN_SHARE_BITRATE_LIMIT},
-};
+use cheenhub_contracts::media::{MEDIA_DATAGRAM_FLAG_FRAGMENTED, MediaCodec, MediaDatagram};
+
+use support::{level_0_camera_limit, level_0_screen_limit};
 
 #[test]
 fn screen_policy_accepts_both_base_resolutions() {
@@ -23,7 +23,7 @@ fn screen_policy_accepts_both_base_resolutions() {
             tracker.inspect_at(
                 Uuid::new_v4(),
                 &datagram,
-                SCREEN_SHARE_BITRATE_LIMIT,
+                level_0_screen_limit(),
                 Instant::now(),
             ),
             VideoAdmission::Forward
@@ -39,7 +39,7 @@ fn camera_policy_accepts_4k_independent_of_preset_dimensions() {
         tracker.inspect_at(
             Uuid::new_v4(),
             &datagram,
-            CAMERA_BITRATE_LIMIT,
+            level_0_camera_limit(),
             Instant::now(),
         ),
         VideoAdmission::Forward
@@ -57,7 +57,7 @@ fn video_policy_accepts_key_frame_from_borrowed_wire_payload() {
     let payload = header.payload(&wire).expect("payload is borrowed");
 
     assert_eq!(
-        tracker.inspect_header_at(session_id, &header, payload, CAMERA_BITRATE_LIMIT, now,),
+        tracker.inspect_header_at(session_id, &header, payload, level_0_camera_limit(), now,),
         VideoAdmission::Forward
     );
     assert_eq!(tracker.publications.len(), 1);
@@ -73,11 +73,11 @@ fn fragmented_frame_is_counted_once() {
     let mut second = fragmented(video_datagram(1, true, 1280, 720), 1, 2);
     second.room_id = first.room_id;
     assert_eq!(
-        tracker.inspect_at(session_id, &first, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &first, level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session_id, &second, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &second, level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert!(tracker.publications[0].has_key_frame);
@@ -95,11 +95,11 @@ fn fragmented_frame_rejects_bytes_exceeding_reserved_frame_size() {
     second.payload.extend(std::iter::repeat_n(0, declared));
 
     assert_eq!(
-        tracker.inspect_at(session_id, &first, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &first, level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session_id, &second, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &second, level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::MalformedFragment)
     );
 }
@@ -116,11 +116,11 @@ fn fragmented_frame_rejects_changed_declared_length() {
     second.payload.extend(std::iter::repeat_n(0, 1_000));
 
     assert_eq!(
-        tracker.inspect_at(session_id, &first, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &first, level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session_id, &second, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &second, level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::MalformedFragment)
     );
 }
@@ -133,7 +133,7 @@ fn camera_accepts_high_fps_when_bitrate_is_within_budget() {
     let mut datagram = video_datagram(1, true, 1280, 720);
     let room_id = datagram.room_id;
     assert_eq!(
-        tracker.inspect_at(session_id, &datagram, CAMERA_BITRATE_LIMIT, started),
+        tracker.inspect_at(session_id, &datagram, level_0_camera_limit(), started),
         VideoAdmission::Forward
     );
     datagram.flags = 0;
@@ -145,7 +145,7 @@ fn camera_accepts_high_fps_when_bitrate_is_within_budget() {
             tracker.inspect_at(
                 session_id,
                 &datagram,
-                CAMERA_BITRATE_LIMIT,
+                level_0_camera_limit(),
                 started + Duration::from_millis(sequence * 8),
             ),
             VideoAdmission::Forward,
@@ -164,7 +164,7 @@ fn camera_allows_two_second_burst_then_rejects_excess_bytes() {
     datagram.payload.resize(100_000, 0);
 
     assert_eq!(
-        tracker.inspect_at(session_id, &datagram, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &datagram, level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
 
@@ -172,14 +172,14 @@ fn camera_allows_two_second_burst_then_rejects_excess_bytes() {
     datagram.flags = 0;
     datagram.payload.resize(75_000, 0);
     assert_eq!(
-        tracker.inspect_at(session_id, &datagram, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &datagram, level_0_camera_limit(), now),
         VideoAdmission::Forward
     );
 
     datagram.sequence = 3;
     datagram.payload.resize(1, 0);
     assert!(matches!(
-        tracker.inspect_at(session_id, &datagram, CAMERA_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &datagram, level_0_camera_limit(), now),
         VideoAdmission::Drop(VideoDropReason::BitrateLimitExceeded { .. })
     ));
 
@@ -189,7 +189,7 @@ fn camera_allows_two_second_burst_then_rejects_excess_bytes() {
         tracker.inspect_at(
             session_id,
             &recovery,
-            CAMERA_BITRATE_LIMIT,
+            level_0_camera_limit(),
             now + Duration::from_secs(1)
         ),
         VideoAdmission::Forward
@@ -206,14 +206,14 @@ fn screen_burst_uses_its_own_one_point_five_mbps_budget() {
     datagram.payload.resize(375_000, 0);
 
     assert_eq!(
-        tracker.inspect_at(session_id, &datagram, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &datagram, level_0_screen_limit(), now),
         VideoAdmission::Forward
     );
     datagram.sequence = 2;
     datagram.flags = 0;
     datagram.payload = vec![1];
     assert!(matches!(
-        tracker.inspect_at(session_id, &datagram, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &datagram, level_0_screen_limit(), now),
         VideoAdmission::Drop(VideoDropReason::BitrateLimitExceeded { .. })
     ));
 }
@@ -308,14 +308,14 @@ fn oversized_recovery_keyframe_borrows_budget_and_repayment_prevents_burst() {
     key.payload.resize(500_000, 0);
 
     assert_eq!(
-        tracker.inspect_at(session_id, &key, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &key, level_0_screen_limit(), now),
         VideoAdmission::Forward
     );
     key.sequence = 2;
     key.flags = 0;
     key.payload = vec![1];
     assert!(matches!(
-        tracker.inspect_at(session_id, &key, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session_id, &key, level_0_screen_limit(), now),
         VideoAdmission::Drop(VideoDropReason::BitrateLimitExceeded { .. })
     ));
     key.sequence = 3;
@@ -325,7 +325,7 @@ fn oversized_recovery_keyframe_borrows_budget_and_repayment_prevents_burst() {
         tracker.inspect_at(
             session_id,
             &key,
-            SCREEN_SHARE_BITRATE_LIMIT,
+            level_0_screen_limit(),
             now + Duration::from_secs(1)
         ),
         VideoAdmission::Forward
@@ -347,7 +347,7 @@ fn recovery_keyframe_larger_than_bounded_credit_is_rejected_even_after_waiting()
             tracker.inspect_at(
                 session_id,
                 &frame,
-                SCREEN_SHARE_BITRATE_LIMIT,
+                level_0_screen_limit(),
                 now + Duration::from_secs(seconds)
             ),
             VideoAdmission::Drop(VideoDropReason::BitrateLimitExceeded { .. })
@@ -367,14 +367,14 @@ fn fragmented_recovery_keyframe_charges_full_size_only_once() {
     let second = fragmented(key, 1, 2);
 
     assert_eq!(
-        tracker.inspect_at(session, &first, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &first, level_0_screen_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &second, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &second, level_0_screen_limit(), now),
         VideoAdmission::Forward
     );
-    assert_eq!(tracker.publications[0].budget_bits, Some(-1_000_008));
+    assert_eq!(tracker.publications[0].budget.bits, Some(-1_000_008));
 }
 
 #[test]
@@ -387,13 +387,13 @@ fn repeated_recovery_keyframes_cannot_exceed_credit_and_recover_after_refill() {
     frame.payload.resize(500_000, 0);
 
     assert_eq!(
-        tracker.inspect_at(session, &frame, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frame, level_0_screen_limit(), now),
         VideoAdmission::Forward
     );
     for sequence in 2..5 {
         frame.sequence = sequence;
         assert!(matches!(
-            tracker.inspect_at(session, &frame, SCREEN_SHARE_BITRATE_LIMIT, now),
+            tracker.inspect_at(session, &frame, level_0_screen_limit(), now),
             VideoAdmission::Drop(VideoDropReason::BitrateLimitExceeded { .. })
         ));
     }
@@ -402,7 +402,7 @@ fn repeated_recovery_keyframes_cannot_exceed_credit_and_recover_after_refill() {
         tracker.inspect_at(
             session,
             &frame,
-            SCREEN_SHARE_BITRATE_LIMIT,
+            level_0_screen_limit(),
             now + Duration::from_secs(10)
         ),
         VideoAdmission::Forward
@@ -418,7 +418,7 @@ fn stopping_and_restarting_source_preserves_bitrate_debt() {
     frame.kind = MediaDatagramKind::ScreenFrame;
     frame.payload.resize(500_000, 0);
     assert_eq!(
-        tracker.inspect_at(session, &frame, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frame, level_0_screen_limit(), now),
         VideoAdmission::Forward
     );
 
@@ -426,7 +426,7 @@ fn stopping_and_restarting_source_preserves_bitrate_debt() {
     frame.sequence = 2;
 
     assert!(matches!(
-        tracker.inspect_at(session, &frame, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &frame, level_0_screen_limit(), now),
         VideoAdmission::Drop(VideoDropReason::BitrateLimitExceeded { .. })
     ));
     assert_eq!(tracker.active_source_count(now), 0);
@@ -442,11 +442,11 @@ fn replaying_accepted_first_fragment_does_not_forward_unaccounted_bytes() {
     let first = fragmented(frame, 0, 2);
 
     assert_eq!(
-        tracker.inspect_at(session, &first, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &first, level_0_screen_limit(), now),
         VideoAdmission::Forward
     );
     assert_eq!(
-        tracker.inspect_at(session, &first, SCREEN_SHARE_BITRATE_LIMIT, now),
+        tracker.inspect_at(session, &first, level_0_screen_limit(), now),
         VideoAdmission::Drop(VideoDropReason::DuplicateFrame)
     );
 }

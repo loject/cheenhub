@@ -117,7 +117,7 @@ impl Default for MicrophoneConfig {
             codec: MicrophoneCodec::Opus,
             sample_rate_hz: 48_000,
             channels: 1,
-            bitrate_bps: cheenhub_contracts::media::VOICE_AUDIO_BITRATE_BPS,
+            bitrate_bps: crate::features::limits::DEFAULT_VOICE_AUDIO_BITRATE_BPS,
             frame_duration_us: 20_000,
             activation_mode: MicrophoneActivationMode::VoiceActivated,
             activation_live: None,

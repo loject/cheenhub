@@ -27,10 +27,14 @@ use self::source_card::SourceCard;
 use super::model::{ScreenShareSelection, ScreenShareSourcePickerState, ScreenShareSourceTab};
 
 /// Показывает доступные экраны и возвращает подтверждённый пользователем выбор.
+///
+/// `max_bitrate_mbps` — предельный битрейт демонстрации экрана выбранного уровня
+/// сервера; выбор ниже этой границы применяется без изменений.
 #[component]
 pub(crate) fn ScreenShareSourcePicker(
     state: ScreenShareSourcePickerState,
     initial_selection: Option<ScreenShareSelection>,
+    max_bitrate_mbps: f64,
     on_close: EventHandler<()>,
     on_retry: EventHandler<()>,
     on_confirm: EventHandler<ScreenShareSelection>,
@@ -53,6 +57,8 @@ pub(crate) fn ScreenShareSourcePicker(
     let mut selection = use_signal(|| initial_selection);
     let mut active_tab = use_signal(ScreenShareSourceTab::default);
 
+    // Отображаем действующий битрейт, не уничтожая ручное предпочтение при снижении тарифа.
+    let max_bitrate_bps = (max_bitrate_mbps * 1_000_000.0).round() as u32;
     let effective_selection = if browser_mode {
         Some(
             selection()
@@ -70,6 +76,7 @@ pub(crate) fn ScreenShareSourcePicker(
         .map_or_else(Default::default, |value| value.frame_rate);
     let selected_tab = active_tab();
     let bitrate_selection = effective_selection.clone();
+    let automatic_selection = effective_selection.clone();
     let selected_source = effective_selection.as_ref().and_then(|value| {
         value
             .source_id
@@ -231,10 +238,18 @@ pub(crate) fn ScreenShareSourcePicker(
                             QualityPanel {
                                 resolution,
                                 frame_rate,
-                                bitrate_bps: effective_selection.as_ref().map_or(cheenhub_contracts::video_presets::SCREEN_SHARE_BITRATE_LIMIT.max_bitrate_bps, |value| value.bitrate_bps),
+                                bitrate_bps: effective_selection.as_ref().map_or(max_bitrate_bps, |value| value.effective_bitrate_bps(max_bitrate_bps)),
+                                automatic_bitrate: effective_selection.as_ref().is_none_or(|value| value.automatic_bitrate),
+                                on_automatic_bitrate: move |_| {
+                                    let mut next = automatic_selection.clone().unwrap_or_else(ScreenShareSelection::browser_default);
+                                    next.automatic_bitrate = true;
+                                    selection.set(Some(next));
+                                },
+                                max_bitrate_mbps,
                                 on_bitrate_change: move |bitrate_bps: u32| {
                                     let mut next = bitrate_selection.clone().unwrap_or_else(ScreenShareSelection::browser_default);
                                     next.bitrate_bps = bitrate_bps;
+                                    next.automatic_bitrate = false;
                                     selection.set(Some(next));
                                 },
                                 on_change: move |change: QualityChange| {

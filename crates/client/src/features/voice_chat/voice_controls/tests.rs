@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::features::audio_playback::AudioPlaybackHandle;
+use crate::features::camera::CameraHandle;
 use crate::features::microphone::MicrophoneHandle;
 use crate::features::realtime::create_handle;
 use crate::features::screen_share::ScreenShareCodec;
+use crate::features::screen_share::ScreenShareHandle;
 use crate::features::voice_chat::state::{VoiceConnectionParts, VoiceConnectionState};
 use cheenhub_contracts::rest::AuthUser;
 use futures_util::FutureExt;
@@ -45,6 +47,8 @@ fn SenderControls() -> Element {
 
 fn disconnected_voice() -> VoiceConnectionHandle {
     let microphone = MicrophoneHandle::for_test();
+    let camera = CameraHandle::for_test();
+    let screen_share = ScreenShareHandle::for_test();
     VoiceConnectionHandle::new(VoiceConnectionParts {
         state: Signal::new(VoiceConnectionState::Disconnected),
         kicked_from_room: Signal::new(None),
@@ -58,8 +62,13 @@ fn disconnected_voice() -> VoiceConnectionHandle {
         media_session: Signal::new(None),
         speaking_generations: Rc::new(RefCell::new(std::collections::HashMap::new())),
         join_generation: Rc::new(std::cell::Cell::new(0)),
+        realtime_bitrate: Default::default(),
+        quality_revision: Default::default(),
+        realtime_video_limits: Default::default(),
         realtime: create_handle(),
         microphone,
+        camera,
+        screen_share,
         playback: AudioPlaybackHandle::for_test(),
         current_user: AuthUser {
             id: "test-user".into(),

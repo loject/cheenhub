@@ -7,8 +7,10 @@ use std::rc::Rc;
 use super::super::state::{VoiceConnectionParts, VoiceConnectionState};
 use super::*;
 use crate::features::audio_playback::AudioPlaybackHandle;
+use crate::features::camera::CameraHandle;
 use crate::features::microphone::MicrophoneHandle;
 use crate::features::realtime::create_handle;
+use crate::features::screen_share::ScreenShareHandle;
 use cheenhub_contracts::rest::AuthUser;
 
 const CURRENT_USER_ID: &str = "current-user";
@@ -36,6 +38,8 @@ fn voice_handle_with_generation(
     join_generation: Rc<Cell<u64>>,
 ) -> (VoiceConnectionHandle, MicrophoneHandle) {
     let microphone = MicrophoneHandle::for_test();
+    let camera = CameraHandle::for_test();
+    let screen_share = ScreenShareHandle::for_test();
     let handle = VoiceConnectionHandle::new(VoiceConnectionParts {
         state: Signal::new(state),
         kicked_from_room: Signal::new(None),
@@ -49,8 +53,13 @@ fn voice_handle_with_generation(
         media_session: Signal::new(None),
         speaking_generations: Rc::new(RefCell::new(HashMap::new())),
         join_generation,
+        realtime_bitrate: Default::default(),
+        quality_revision: Default::default(),
+        realtime_video_limits: Default::default(),
         realtime: create_handle(),
         microphone: microphone.clone(),
+        camera,
+        screen_share,
         playback: AudioPlaybackHandle::for_test(),
         current_user: current_user(),
     });

@@ -209,6 +209,8 @@ async fn deleting_server_removes_only_its_voice_presence() {
         state
             .voice_presence_store
             .join(VoicePresence {
+                video_limits: None,
+                microphone_budget: Default::default(),
                 microphone_enabled: true,
                 output_muted: false,
                 realtime_stream_id: if target_user_id == user_id {
@@ -260,4 +262,131 @@ async fn deleting_server_removes_only_its_voice_presence() {
         serde_json::from_value(envelope.payload).unwrap();
     assert_eq!(snapshot.room_id, room_id.to_string());
     assert!(snapshot.participants.is_empty());
+}
+
+#[tokio::test]
+async fn deleting_server_cleans_its_subscriptions_and_preserves_other_servers() {
+    let state = state();
+    let owner = register(&state, "delete_subscriptions_owner").await;
+    let user_id = Uuid::parse_str(&owner.user.id).unwrap();
+    let deleted = create_server(&state, &owner.access_token, "Deleted Subscriptions").await;
+    let kept = create_server(&state, &owner.access_token, "Kept Subscriptions").await;
+    let deleted_id = Uuid::parse_str(&deleted.id).unwrap();
+    let kept_id = Uuid::parse_str(&kept.id).unwrap();
+    for server_id in [deleted_id, kept_id] {
+        state
+            .subscription_store
+            .create_active(server_id, user_id, 100, "RUB".to_owned())
+            .await
+            .unwrap();
+    }
+    delete(&state, &owner.access_token, deleted.id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        state
+            .subscription_store
+            .count_active_subscriptions(&deleted_id)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        state
+            .subscription_store
+            .active_server_ids(&user_id)
+            .await
+            .unwrap(),
+        vec![kept_id]
+    );
+    assert_eq!(
+        state
+            .subscription_store
+            .count_active_subscriptions(&kept_id)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn deletion_respects_user_quality_queue_capacity() {
+    let state = state();
+    let owner = register(&state, "delete_queue_owner").await;
+    let server = create_server(&state, &owner.access_token, "Queue Hub").await;
+    let server_id = Uuid::parse_str(&server.id).unwrap();
+    let user_id = Uuid::parse_str(&owner.user.id).unwrap();
+    let mut slots = Vec::new();
+    while let Ok(slot) = state
+        .server_quality_changes
+        .try_reserve_user(server_id, user_id)
+    {
+        slots.push(slot);
+    }
+    assert_eq!(slots.len(), 8);
+    let room = state
+        .server_store
+        .list_server_rooms(&server_id)
+        .await
+        .unwrap()
+        .remove(0);
+
+    assert!(matches!(
+        delete(&state, &owner.access_token, server.id.clone()).await,
+        Err(ServerError::Internal(_))
+    ));
+    assert!(matches!(
+        delete_room(
+            &state,
+            &owner.access_token,
+            server.id.clone(),
+            room.id.to_string()
+        )
+        .await,
+        Err(ServerError::Internal(_))
+    ));
+    assert!(
+        state
+            .server_store
+            .find_server(&server_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    drop(slots);
+    delete(&state, &owner.access_token, server.id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn unauthorized_deletion_does_not_wait_for_quality_lock() {
+    let state = state();
+    let owner = register(&state, "delete_lock_owner").await;
+    let guest = register(&state, "delete_lock_guest").await;
+    let server = create_server(&state, &owner.access_token, "Locked Hub").await;
+    let server_id = Uuid::parse_str(&server.id).unwrap();
+    let room = state
+        .server_store
+        .list_server_rooms(&server_id)
+        .await
+        .unwrap()
+        .remove(0);
+    let _lock = state.server_quality_changes.lock(server_id).await;
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        delete(&state, &guest.access_token, server.id.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(ServerError::NotFound(_))));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        delete_room(&state, &guest.access_token, server.id, room.id.to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(ServerError::NotFound(_))));
 }

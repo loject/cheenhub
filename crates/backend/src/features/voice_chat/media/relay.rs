@@ -4,7 +4,6 @@ use bytes::{Bytes, BytesMut};
 use cheenhub_contracts::media::{
     MediaAudioSource, MediaCodec, MediaDatagram, MediaDatagramError, MediaDatagramKind,
 };
-use cheenhub_contracts::video_presets::{CAMERA_BITRATE_LIMIT, SCREEN_SHARE_BITRATE_LIMIT};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -187,26 +186,21 @@ pub(crate) async fn handle_webtransport_frame_bytes(
     bytes: Bytes,
     header: MediaDatagramHeader,
 ) {
-    let (media_kind, allow_microphone_uplink, video_bitrate_limit) =
-        match (header.kind, header.codec) {
-            (MediaDatagramKind::VoiceFrame, MediaCodec::Opus) => ("voice", true, None),
-            (MediaDatagramKind::ScreenFrame, MediaCodec::Vp9) => {
-                ("screen", false, Some(SCREEN_SHARE_BITRATE_LIMIT))
-            }
-            (MediaDatagramKind::CameraFrame, MediaCodec::Vp9) => {
-                ("camera", false, Some(CAMERA_BITRATE_LIMIT))
-            }
-            _ => {
-                debug!(
-                    %session_id,
-                    %user_id,
-                    kind = ?header.kind,
-                    codec = ?header.codec,
-                    "dropping media datagram with unsupported kind/codec combination"
-                );
-                return;
-            }
-        };
+    let (media_kind, allow_microphone_uplink) = match (header.kind, header.codec) {
+        (MediaDatagramKind::VoiceFrame, MediaCodec::Opus) => ("voice", true),
+        (MediaDatagramKind::ScreenFrame, MediaCodec::Vp9) => ("screen", false),
+        (MediaDatagramKind::CameraFrame, MediaCodec::Vp9) => ("camera", false),
+        _ => {
+            debug!(
+                %session_id,
+                %user_id,
+                kind = ?header.kind,
+                codec = ?header.codec,
+                "dropping media datagram with unsupported kind/codec combination"
+            );
+            return;
+        }
+    };
 
     let payload_bytes = match header.payload(&bytes) {
         Ok(payload) => payload.len(),
@@ -253,6 +247,9 @@ pub(crate) async fn handle_webtransport_frame_bytes(
     let recipients = route.recipients;
     let legacy_recipients = route.legacy_recipients;
     let modern_recipients = route.modern_recipients;
+
+    // Видео и микрофон используют независимые бюджеты.
+    let video_bitrate_limit = super::video_bitrate_limit_for(&presence, media_kind);
     if media_kind == "voice"
         && !microphone_uplink_allowed(header.audio_source, presence.microphone_enabled)
     {
@@ -278,7 +275,20 @@ pub(crate) async fn handle_webtransport_frame_bytes(
         return;
     }
 
-    if let Some(video_bitrate_limit) = video_bitrate_limit {
+    if media_kind == "voice"
+        && !super::audio::admit_audio(
+            state,
+            &presence,
+            header.audio_source,
+            header.track_id,
+            payload_bytes,
+        )
+        .await
+    {
+        return;
+    }
+
+    if video_bitrate_limit.is_some() {
         let Some(authorized_header) =
             authorized_video_header(header, presence.session_id, presence.voice_protocol_version)
         else {
@@ -303,7 +313,7 @@ pub(crate) async fn handle_webtransport_frame_bytes(
             };
             state
                 .voice_presence_store
-                .inspect_video_payload(session_id, &authorized_header, payload, video_bitrate_limit)
+                .inspect_video_payload(session_id, &authorized_header, payload, &presence)
                 .await
         };
         if !video_admission_allows_fanout(

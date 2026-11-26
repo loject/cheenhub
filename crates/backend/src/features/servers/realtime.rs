@@ -26,20 +26,33 @@ pub(crate) async fn server_recipients(
     server_id: &Uuid,
 ) -> Vec<RealtimeRecipient> {
     let candidates = state.realtime_hub.module_recipients(module);
+    filter_server_recipients(state, module, server_id, candidates).await
+}
+
+/// Оставляет только потоки, чьи владельцы по-прежнему имеют доступ к серверу.
+pub(crate) async fn filter_server_recipients(
+    state: &AppState,
+    module: RealtimeModule,
+    server_id: &Uuid,
+    candidates: Vec<RealtimeRecipient>,
+) -> Vec<RealtimeRecipient> {
     let mut recipients = Vec::new();
 
     for candidate in candidates {
         match application::user_has_server_access(state, &candidate.user_id, server_id).await {
             Ok(true) => recipients.push(candidate),
             Ok(false) => {}
-            Err(error) => tracing::warn!(
-                stream_id = %candidate.stream_id,
-                ?module,
-                user_id = %candidate.user_id,
-                %server_id,
-                %error,
-                "failed to evaluate server realtime recipient"
-            ),
+            Err(error) => {
+                tracing::warn!(
+                    stream_id = %candidate.stream_id,
+                    ?module,
+                    user_id = %candidate.user_id,
+                    %server_id,
+                    %error,
+                    "failed to evaluate server realtime recipient; invalidating transport"
+                );
+                state.realtime_hub.invalidate_stream(&candidate.stream_id);
+            }
         }
     }
 
@@ -78,10 +91,17 @@ pub(crate) async fn fanout_author_roles_changed(
 pub(crate) async fn handle(
     state: &AppState,
     user_id: &Uuid,
+    stream_id: Uuid,
     send: &EnvelopeSink,
     envelope: RealtimeEnvelope,
 ) -> anyhow::Result<()> {
     match envelope.kind {
+        RealtimeKind::Server(ServerKind::WatchServerTier | ServerKind::UnwatchServerTier) => {
+            crate::features::server_subscriptions::realtime::handle_watch(
+                state, user_id, stream_id, send, envelope,
+            )
+            .await
+        }
         RealtimeKind::Server(ServerKind::ListServerMembers) => {
             let request_id = require_request_id(&envelope)?;
             let payload: ListServerMembers = decode_payload(&envelope)?;

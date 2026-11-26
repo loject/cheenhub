@@ -24,7 +24,9 @@ pub(crate) async fn dispatch(
     match envelope.module {
         RealtimeModule::Control => control::handle(state, send, envelope).await,
         RealtimeModule::Network => network::handle(state, send, envelope).await,
-        RealtimeModule::Server => servers::realtime::handle(state, user_id, send, envelope).await,
+        RealtimeModule::Server => {
+            servers::realtime::handle(state, user_id, stream_id, send, envelope).await
+        }
         RealtimeModule::Social => {
             social::realtime::handle(state, user, user_id, stream_id, send, envelope).await
         }

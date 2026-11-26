@@ -49,9 +49,14 @@ struct BrowserCameraSession {
     track: web_sys::MediaStreamTrack,
     frame_reader: BrowserVideoFrameReaderHandle,
     closed: Rc<Cell<bool>>,
+    desired_bitrate: Rc<Cell<u32>>,
 }
 
 impl CameraSession for BrowserCameraSession {
+    fn set_bitrate_bps(&self, bitrate_bps: u32) -> Result<(), CameraError> {
+        self.desired_bitrate.set(bitrate_bps);
+        Ok(())
+    }
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), CameraError>> {
         let encoder = self.encoder.handle();
         let stream = self.stream.clone();
@@ -107,7 +112,7 @@ async fn start_browser_session(
     let encoder = match manager
         .create_encoder(
             VideoEncodingAcceleratorKind::WebCodecs,
-            encoder_config,
+            encoder_config.clone(),
             on_video_frame,
         )
         .await
@@ -129,18 +134,15 @@ async fn start_browser_session(
     let frame_reader_handle = frame_reader.handle();
 
     let closed = Rc::new(Cell::new(false));
-    let key_frame_interval_frames = preset
-        .max_fps
-        .saturating_mul(KEY_FRAME_INTERVAL_SECONDS)
-        .max(1);
+    let desired_bitrate = Rc::new(Cell::new(encoder_config.bitrate_bps));
     spawn_video_reader(
         stream.clone(),
         frame_reader,
         encoder.handle(),
         closed.clone(),
         callbacks,
-        key_frame_interval_frames,
-        preset.max_fps,
+        encoder_config,
+        desired_bitrate.clone(),
     );
 
     Ok(Rc::new(BrowserCameraSession {
@@ -149,6 +151,7 @@ async fn start_browser_session(
         track,
         frame_reader: frame_reader_handle,
         closed,
+        desired_bitrate,
     }))
 }
 
@@ -195,11 +198,13 @@ fn spawn_video_reader(
     encoder: BrowserVideoEncoderHandle,
     closed: Rc<Cell<bool>>,
     callbacks: CameraCallbacks,
-    key_frame_interval_frames: u32,
-    max_fps: u32,
+    mut encoder_config: VideoEncoderConfig,
+    desired_bitrate: Rc<Cell<u32>>,
 ) {
     spawn_local(async move {
         let frame_sequence = Rc::new(Cell::new(0_u64));
+        let max_fps = encoder_config.frame_rate;
+        let key_frame_interval_frames = max_fps.saturating_mul(KEY_FRAME_INTERVAL_SECONDS).max(1);
         let mut frame_rate_gate = VideoFrameRateGate::new(max_fps);
         while !closed.get() {
             let frame = match reader.read().await {
@@ -210,6 +215,30 @@ fn spawn_video_reader(
                     break;
                 }
             };
+            if closed.get() {
+                frame.close();
+                break;
+            }
+            let bitrate = desired_bitrate.get();
+            if encoder_config.bitrate_bps != bitrate {
+                let mut next = encoder_config.clone();
+                next.bitrate_bps = bitrate;
+                if let Err(error) = encoder.reconfigure(&next).await {
+                    warn!(%error, bitrate, "failed to reconfigure camera bitrate");
+                    (callbacks.on_error)(camera_video_encoding_error(error));
+                    frame.close();
+                    break;
+                }
+                encoder_config = next;
+                if closed.get() {
+                    frame.close();
+                    break;
+                }
+                if desired_bitrate.get() != bitrate {
+                    frame.close();
+                    continue;
+                }
+            }
             if !frame_rate_gate.accept(frame.timestamp_us()) {
                 frame.close();
                 continue;

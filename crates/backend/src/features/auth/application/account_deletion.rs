@@ -1,7 +1,7 @@
 //! Удаление аккаунта через tombstone и ограниченное по времени восстановление.
 
 use cheenhub_contracts::rest::{AccountDeletionResponse, AccountRestoreRequest};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
 use crate::features::auth::email::{AccountDeletionEmail, EmailError};
@@ -109,11 +109,7 @@ pub(crate) async fn run_account_deletion_worker(state: AppState) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        match state
-            .auth_store
-            .finalize_expired_account_deletions(Utc::now())
-            .await
-        {
+        match finalize_pending_accounts(&state, Utc::now()).await {
             Ok(count) if count > 0 => tracing::info!(count, "finalized expired account tombstones"),
             Ok(_) => {}
             Err(error) => {
@@ -121,6 +117,44 @@ pub(crate) async fn run_account_deletion_worker(state: AppState) {
             }
         }
     }
+}
+
+/// Отменяет подписки просроченных аккаунтов перед необратимым обезличиванием.
+///
+/// При сбое конкретный аккаунт остаётся в очереди, а остальные обрабатываются независимо.
+pub(super) async fn finalize_pending_accounts(
+    state: &AppState,
+    now: DateTime<Utc>,
+) -> anyhow::Result<u64> {
+    let mut finalized = 0;
+    for user_id in state.auth_store.expired_account_deletion_ids(now).await? {
+        let result: anyhow::Result<bool> = async {
+            if !state
+                .auth_store
+                .claim_account_finalization(&user_id, now)
+                .await?
+            {
+                return Ok(false);
+            }
+            crate::features::server_subscriptions::application::cancel_for_deleted_account(
+                state, &user_id,
+            )
+            .await?;
+            state
+                .auth_store
+                .finalize_account_deletion(&user_id, now)
+                .await
+        }
+        .await;
+        match result {
+            Ok(true) => finalized += 1,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%user_id, %error, "failed to finalize expired account and its server subscriptions; retrying on next tick")
+            }
+        }
+    }
+    Ok(finalized)
 }
 
 fn invalid_restore_link() -> AuthError {

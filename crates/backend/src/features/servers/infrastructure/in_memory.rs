@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use std::sync::Mutex;
 use uuid::Uuid;
 
+use crate::features::server_subscriptions::domain::DEFAULT_SERVER_AUDIO_BITRATE_BPS;
 use crate::features::servers::domain::{
     Server, ServerAccess, ServerInvite, ServerInviteUse, ServerMember, ServerMemberExclusion,
     ServerRole, ServerRoom, ServerRoomWriteAccess, ServerSystemAccount,
@@ -41,7 +42,7 @@ impl ServerStore for InMemoryServerStore {
             owner_user_id: *owner_user_id,
             name,
             avatar_image_id: None,
-            audio_bitrate_bps: cheenhub_contracts::media::VOICE_AUDIO_BITRATE_BPS,
+            audio_bitrate_bps: DEFAULT_SERVER_AUDIO_BITRATE_BPS,
             created_at: now,
             updated_at: now,
         };

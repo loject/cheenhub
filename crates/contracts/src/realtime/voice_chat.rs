@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::server_tier::ServerLimits;
+
 mod invitations;
 mod multi_device;
 mod video_stream;
@@ -341,6 +343,12 @@ pub struct VoiceRoomSnapshot {
     /// Целевой битрейт Opus-аудио сервера, когда снимок является ответом на вход.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_bitrate_bps: Option<u32>,
+    /// Лимиты качества, актуальные на момент снимка. Отсутствие поля — старый сервер/DM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ServerLimits>,
+    /// Монотонная ревизия серверного качества; отсутствует у старых серверов и DM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_revision: Option<u64>,
 }
 
 /// Актуальный целевой битрейт Opus-аудио голосовых комнат сервера.
@@ -350,6 +358,12 @@ pub struct ServerAudioBitrate {
     pub server_id: String,
     /// Целевой битрейт Opus-аудио в битах в секунду.
     pub audio_bitrate_bps: u32,
+    /// Актуальные лимиты видео при изменении тарифа; отсутствуют в старых событиях.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ServerLimits>,
+    /// Монотонная ревизия серверного качества; отсутствует у старых серверов и DM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_revision: Option<u64>,
 }
 
 /// Публикация последнего RTT текущего клиента до сервера.

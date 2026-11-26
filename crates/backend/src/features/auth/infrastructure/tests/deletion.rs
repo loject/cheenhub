@@ -127,26 +127,23 @@ async fn deadline_is_exclusive_and_finalization_retains_uuid_tombstone() {
             .unwrap()
     );
     assert!(!store.restore_account("restore", deadline).await.unwrap());
-    assert_eq!(
-        store
-            .finalize_expired_account_deletions(deadline - Duration::milliseconds(1))
+    assert!(
+        !store
+            .finalize_account_deletion(&user.id, deadline - Duration::milliseconds(1))
             .await
-            .unwrap(),
-        0
+            .unwrap()
     );
-    assert_eq!(
+    assert!(
         store
-            .finalize_expired_account_deletions(deadline)
+            .finalize_account_deletion(&user.id, deadline)
             .await
-            .unwrap(),
-        1
+            .unwrap()
     );
-    assert_eq!(
-        store
-            .finalize_expired_account_deletions(deadline)
+    assert!(
+        !store
+            .finalize_account_deletion(&user.id, deadline)
             .await
-            .unwrap(),
-        0
+            .unwrap()
     );
     assert!(store.account_deletion(&user.id).await.unwrap().is_some());
     assert!(
@@ -188,7 +185,7 @@ async fn stale_profile_and_oauth_writes_cannot_repopulate_tombstone() {
         .unwrap();
     for time in [now, deadline] {
         store
-            .finalize_expired_account_deletions(time)
+            .finalize_account_deletion(&user.id, time)
             .await
             .unwrap();
         assert!(
@@ -322,12 +319,13 @@ async fn restoring_one_user_preserves_others_and_allows_a_new_deletion() {
             .await
             .unwrap()
     );
-    assert_eq!(
+    let expired = store.expired_account_deletion_ids(deadline).await.unwrap();
+    assert_eq!(expired, vec![users[1].id]);
+    assert!(
         store
-            .finalize_expired_account_deletions(deadline)
+            .finalize_account_deletion(&users[1].id, deadline)
             .await
-            .unwrap(),
-        1
+            .unwrap()
     );
     assert!(
         store

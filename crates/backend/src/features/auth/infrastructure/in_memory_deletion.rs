@@ -62,6 +62,9 @@ pub(super) fn restore_account(
     now: DateTime<Utc>,
 ) -> anyhow::Result<bool> {
     let mut state = state.lock().map_err(|_| poisoned())?;
+    if token_hash.starts_with("finalizing:") {
+        return Ok(false);
+    }
     // Учитываем время, прошедшее в ожидании блокировки.
     let now = now.max(Utc::now());
     let Some(user) = state.users.iter_mut().find(|user| {
@@ -80,52 +83,95 @@ pub(super) fn restore_account(
     tracing::info!(user_id = %user.account.id, "in-memory account restored");
     Ok(true)
 }
-pub(super) fn finalize_expired_account_deletions(
+/// Выбирает ожидающие финализации аккаунты на момент `now`.
+pub(super) fn expired_account_deletion_ids(
     state: &Mutex<InMemoryState>,
     now: DateTime<Utc>,
-) -> anyhow::Result<u64> {
-    let mut state = state.lock().map_err(|_| poisoned())?;
-    let ids: Vec<_> = state
+) -> anyhow::Result<Vec<Uuid>> {
+    let state = state.lock().map_err(|_| poisoned())?;
+    Ok(state
         .users
         .iter()
-        .filter(|user| {
-            user.deletion
-                .as_ref()
-                .is_some_and(|deletion| deletion.restore_until <= now)
-                && user.deletion_finalized_at.is_none()
-        })
+        .filter(|user| is_expired(user, now))
         .map(|user| user.account.id)
+        .collect())
+}
+
+/// Отзывает секрет до любых необратимых побочных действий.
+pub(super) fn claim_account_finalization(
+    state: &Mutex<InMemoryState>,
+    user_id: &Uuid,
+    now: DateTime<Utc>,
+) -> anyhow::Result<bool> {
+    let mut state = state.lock().map_err(|_| poisoned())?;
+    let Some(user) = state
+        .users
+        .iter_mut()
+        .find(|user| user.account.id == *user_id && is_expired(user, now))
+    else {
+        return Ok(false);
+    };
+    user.deletion_token_hash = Some(super::finalization_marker(user_id));
+    tracing::debug!(%user_id, "claimed account finalization");
+    Ok(true)
+}
+
+/// Удаляет чувствительные данные уже просроченного аккаунта под блокировкой.
+pub(super) fn finalize_account_deletion(
+    state: &Mutex<InMemoryState>,
+    user_id: &Uuid,
+    now: DateTime<Utc>,
+) -> anyhow::Result<bool> {
+    let mut state = state.lock().map_err(|_| poisoned())?;
+    let Some(user) = state
+        .users
+        .iter_mut()
+        .find(|user| user.account.id == *user_id && is_expired(user, now))
+    else {
+        return Ok(false);
+    };
+    user.account.nickname = format!("deleted:{}", URL_SAFE_NO_PAD.encode(user_id.as_bytes()));
+    user.account.email = format!("deleted:{user_id}");
+    user.email_normalized = user.account.email.clone();
+    user.account.password_hash = None;
+    user.account.avatar_image_id = None;
+    user.deletion_token_hash = None;
+    user.deletion_finalized_at = Some(now);
+
+    state.oauth_accounts.retain(|row| row.user_id != *user_id);
+    state
+        .oauth_states
+        .retain(|row| row.user_id != Some(*user_id));
+    state
+        .oauth_handoffs
+        .retain(|row| row.user_id != Some(*user_id));
+    state
+        .password_reset_tokens
+        .retain(|row| row.user_id != *user_id);
+    state
+        .user_password_change_trace
+        .retain(|row| row.1 != *user_id);
+    state.user_nickname_history.retain(|row| row.1 != *user_id);
+    let session_ids: Vec<_> = state
+        .sessions
+        .iter()
+        .filter(|row| row.user_id == *user_id)
+        .map(|row| row.id)
         .collect();
-    for id in &ids {
-        if let Some(user) = state.users.iter_mut().find(|user| user.account.id == *id) {
-            user.account.nickname = format!("deleted:{}", URL_SAFE_NO_PAD.encode(id.as_bytes()));
-            user.account.email = format!("deleted:{id}");
-            user.email_normalized = user.account.email.clone();
-            user.account.password_hash = None;
-            user.account.avatar_image_id = None;
-            user.deletion_token_hash = None;
-            user.deletion_finalized_at = Some(now);
-        }
-        state.oauth_accounts.retain(|row| row.user_id != *id);
-        state.oauth_states.retain(|row| row.user_id != Some(*id));
-        state.oauth_handoffs.retain(|row| row.user_id != Some(*id));
-        state.password_reset_tokens.retain(|row| row.user_id != *id);
-        state.user_password_change_trace.retain(|row| row.1 != *id);
-        state.user_nickname_history.retain(|row| row.1 != *id);
-        let session_ids: Vec<_> = state
-            .sessions
-            .iter()
-            .filter(|row| row.user_id == *id)
-            .map(|row| row.id)
-            .collect();
-        state.sessions.retain(|row| row.user_id != *id);
-        state
-            .refresh_tokens
-            .retain(|row| !session_ids.contains(&row.session_id));
-        state
-            .session_user_agents
-            .retain(|row| !session_ids.contains(&row.session_id));
-        tracing::info!(user_id = %id, "in-memory expired account anonymized");
-    }
-    Ok(ids.len() as u64)
+    state.sessions.retain(|row| row.user_id != *user_id);
+    state
+        .refresh_tokens
+        .retain(|row| !session_ids.contains(&row.session_id));
+    state
+        .session_user_agents
+        .retain(|row| !session_ids.contains(&row.session_id));
+    tracing::info!(%user_id, "in-memory expired account anonymized");
+    Ok(true)
+}
+
+fn is_expired(user: &super::in_memory::model::InMemoryUser, now: DateTime<Utc>) -> bool {
+    user.deletion
+        .as_ref()
+        .is_some_and(|deletion| deletion.restore_until <= now)
+        && user.deletion_finalized_at.is_none()
 }

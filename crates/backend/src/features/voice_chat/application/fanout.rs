@@ -48,6 +48,8 @@ pub(super) async fn room_snapshot(
         participants,
         self_session_id: None,
         audio_bitrate_bps: None,
+        quality_revision: None,
+        limits: None,
     }
 }
 

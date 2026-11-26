@@ -7,7 +7,7 @@ use uuid::Uuid;
 fn media_waits_for_join_ack_and_keeps_v2_with_any_peer_version() {
     with_dioxus_runtime(|| {
         let target = VoiceRoomTarget::server("server".into(), "room".into(), "Общая".into());
-        let (handle, _) = voice_handle(VoiceConnectionState::Connecting {
+        let (handle, ..) = voice_handle(VoiceConnectionState::Connecting {
             target: target.clone(),
         });
         handle.apply_snapshot(snapshot(
@@ -31,6 +31,7 @@ fn media_waits_for_join_ack_and_keeps_v2_with_any_peer_version() {
                 snapshot: snapshot(&target, vec![participant(CURRENT_USER_ID)]),
                 self_session_id: session_id.to_string(),
                 audio_bitrate_bps: 48_000,
+                limits: None,
             },
         );
         assert_eq!(
@@ -69,7 +70,7 @@ fn media_waits_for_join_ack_and_keeps_v2_with_any_peer_version() {
 fn invalid_join_session_does_not_authorize_media() {
     with_dioxus_runtime(|| {
         let target = VoiceRoomTarget::server("server".into(), "room".into(), "Общая".into());
-        let (handle, _) = voice_handle(VoiceConnectionState::Connecting {
+        let (handle, ..) = voice_handle(VoiceConnectionState::Connecting {
             target: target.clone(),
         });
         handle.complete_join(
@@ -79,6 +80,7 @@ fn invalid_join_session_does_not_authorize_media() {
                 snapshot: snapshot(&target, vec![participant(CURRENT_USER_ID)]),
                 self_session_id: Uuid::nil().to_string(),
                 audio_bitrate_bps: 48_000,
+                limits: None,
             },
         );
         assert!(matches!(handle.state(), VoiceConnectionState::Error { .. }));

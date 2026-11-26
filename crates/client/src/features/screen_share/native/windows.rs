@@ -59,6 +59,9 @@ impl ScreenShareBackend for WindowsScreenShareBackend {
             );
 
             let control = Arc::new(CaptureControl::default());
+            control
+                .desired_bitrate
+                .store(bitrate_bps, std::sync::atomic::Ordering::Relaxed);
             let (startup_sender, startup_receiver) = oneshot::channel();
             let (runtime_sender, runtime_receiver) = mpsc::unbounded();
             spawn_runtime_event_relay(current_scope_id(), runtime_receiver, callbacks);
@@ -183,6 +186,12 @@ impl Drop for WindowsScreenShareSession {
 }
 
 impl ScreenShareSession for WindowsScreenShareSession {
+    fn set_bitrate_bps(&self, bitrate_bps: u32) -> Result<(), ScreenShareError> {
+        self.control
+            .desired_bitrate
+            .store(bitrate_bps, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), ScreenShareError>> {
         if self.stopped.replace(true) {
             return async { Ok(()) }.boxed_local();
@@ -232,6 +241,7 @@ fn spawn_runtime_event_relay(
 
 #[derive(Default)]
 struct CaptureControl {
+    desired_bitrate: std::sync::atomic::AtomicU32,
     state: Mutex<CaptureControlState>,
     wake: Condvar,
 }

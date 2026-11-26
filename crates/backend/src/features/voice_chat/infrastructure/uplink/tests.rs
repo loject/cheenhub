@@ -113,6 +113,8 @@ async fn leaving_presence_revokes_bound_uplink() {
     let worker_session_id = Uuid::new_v4();
     store
         .join(VoicePresence {
+            video_limits: None,
+            microphone_budget: Default::default(),
             microphone_enabled: true,
             output_muted: false,
             realtime_stream_id,

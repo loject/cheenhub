@@ -19,7 +19,7 @@ fn screen_policy_accepts_window_dimensions_within_bitrate_limit() {
         let admission = tracker.inspect_at(
             Uuid::new_v4(),
             &datagram,
-            SCREEN_SHARE_BITRATE_LIMIT,
+            level_0_screen_limit(),
             Instant::now(),
         );
 
@@ -37,7 +37,7 @@ fn screen_policy_accepts_dimensions_above_preset_bounds() {
         let admission = tracker.inspect_at(
             Uuid::new_v4(),
             &datagram,
-            SCREEN_SHARE_BITRATE_LIMIT,
+            level_0_screen_limit(),
             Instant::now(),
         );
 
@@ -54,7 +54,7 @@ fn screen_policy_does_not_use_camera_permissions_for_window_dimensions() {
     let admission = tracker.inspect_at(
         Uuid::new_v4(),
         &datagram,
-        CAMERA_BITRATE_LIMIT,
+        level_0_camera_limit(),
         Instant::now(),
     );
 
@@ -69,7 +69,7 @@ fn camera_policy_accepts_nonstandard_dimensions() {
     let admission = tracker.inspect_at(
         Uuid::new_v4(),
         &datagram,
-        CAMERA_BITRATE_LIMIT,
+        level_0_camera_limit(),
         Instant::now(),
     );
 
@@ -88,7 +88,7 @@ fn screen_policy_forwards_all_fragments_of_nonstandard_key_frame() {
 
     for fragment in [first, second] {
         assert_eq!(
-            tracker.inspect_at(session_id, &fragment, SCREEN_SHARE_BITRATE_LIMIT, now),
+            tracker.inspect_at(session_id, &fragment, level_0_screen_limit(), now),
             VideoAdmission::Forward,
         );
     }
@@ -101,7 +101,7 @@ fn screen_policy_allows_30_fps_for_small_window_regardless_of_preset_order() {
     let started = Instant::now();
     let mut datagram = video_datagram(0, true, 1280, 357);
     datagram.kind = MediaDatagramKind::ScreenFrame;
-    let presets = SCREEN_SHARE_BITRATE_LIMIT;
+    let presets = level_0_screen_limit();
 
     assert_eq!(
         tracker.inspect_at(session_id, &datagram, presets, started),
@@ -131,7 +131,7 @@ fn screen_policy_does_not_limit_fps_for_wide_windows() {
     datagram.kind = MediaDatagramKind::ScreenFrame;
 
     assert_eq!(
-        tracker.inspect_at(session_id, &datagram, SCREEN_SHARE_BITRATE_LIMIT, started),
+        tracker.inspect_at(session_id, &datagram, level_0_screen_limit(), started),
         VideoAdmission::Forward
     );
     datagram.flags = 0;
@@ -142,7 +142,7 @@ fn screen_policy_does_not_limit_fps_for_wide_windows() {
             tracker.inspect_at(
                 session_id,
                 &datagram,
-                SCREEN_SHARE_BITRATE_LIMIT,
+                level_0_screen_limit(),
                 started + Duration::from_millis(sequence * 34),
             ),
             VideoAdmission::Forward
@@ -153,7 +153,7 @@ fn screen_policy_does_not_limit_fps_for_wide_windows() {
     let admission = tracker.inspect_at(
         session_id,
         &datagram,
-        SCREEN_SHARE_BITRATE_LIMIT,
+        level_0_screen_limit(),
         started + Duration::from_millis(1020),
     );
 

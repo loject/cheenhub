@@ -42,6 +42,7 @@ fn browser_quality_choice_keeps_platform_source_selection() {
         resolution: ScreenShareResolution::P720,
         frame_rate: ScreenShareFrameRate::Fps15,
         bitrate_bps: 1_500_000,
+        automatic_bitrate: false,
     };
 
     assert_eq!(
@@ -92,6 +93,7 @@ fn selected_picker_choice_becomes_platform_neutral_request_source() {
         resolution: ScreenShareResolution::P720,
         frame_rate: ScreenShareFrameRate::Fps15,
         bitrate_bps: 1_500_000,
+        automatic_bitrate: false,
     };
 
     assert_eq!(

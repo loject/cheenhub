@@ -33,7 +33,7 @@ mod system_account_settings;
 mod voice_settings;
 
 pub(crate) use accept_invite::accept_invite;
-pub(crate) use deletion::delete;
+pub(crate) use deletion::{delete, delete_room};
 pub(crate) use invite_settings::{
     kick_server_invite_member, list_server_invites, revoke_server_invite,
 };
@@ -351,53 +351,6 @@ pub(crate) async fn update_room(
     Ok(UpdateServerRoomResponse {
         room: room_summary(&room, true),
     })
-}
-
-/// Удаляет комнату с сервера, которым текущий пользователь управляет как владелец или по праву `ManageRooms`.
-pub(crate) async fn delete_room(
-    state: &AppState,
-    access_token: &str,
-    server_id: String,
-    room_id: String,
-) -> Result<(), ServerError> {
-    let user_id = current_user_id(state, access_token).await?;
-    let server_id = parse_server_id(server_id)?;
-    let room_id = Uuid::parse_str(&room_id)
-        .map_err(|_| ServerError::BadRequest("Комната не найдена.".to_owned()))?;
-    let server = server_for_room_manager(state, &server_id, &user_id).await?;
-    let Some(room) = state
-        .server_store
-        .find_server_room(&server.id, &room_id)
-        .await
-        .map_err(ServerError::Internal)?
-    else {
-        return Err(ServerError::NotFound("Комната не найдена.".to_owned()));
-    };
-    let room_count = state
-        .server_store
-        .count_server_rooms(&server.id)
-        .await
-        .map_err(ServerError::Internal)?;
-
-    if room_count <= 1 {
-        return Err(ServerError::BadRequest(
-            "Нельзя удалить последнюю комнату сервера.".to_owned(),
-        ));
-    }
-
-    state
-        .server_store
-        .delete_server_room(&server.id, &room.id)
-        .await
-        .map_err(ServerError::Internal)?;
-
-    tracing::info!(
-        server_id = %server.id,
-        room_id = %room.id,
-        "deleted server room"
-    );
-
-    Ok(())
 }
 
 /// Проверяет принадлежность ролей серверу и возвращает нормализованную настройку доступа к записи.

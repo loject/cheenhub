@@ -13,7 +13,7 @@ use axum::{
 use cheenhub_contracts::media::MediaDatagram;
 use cheenhub_contracts::realtime::{RealtimeEnvelope, RealtimeModule};
 use futures_util::{SinkExt, StreamExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -28,6 +28,7 @@ use super::{control, datagram, router};
 
 const AUTHENTICATION_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Обновляет HTTP-запрос до соединения WebSocket-резерва для realtime.
 pub(crate) async fn upgrade(
@@ -58,43 +59,57 @@ async fn handle_socket(state: AppState, session_id: Uuid, socket: WebSocket) {
     };
     let (mut socket_sender, mut socket_receiver) = socket.split();
     let (outbound_sender, mut outbound_receiver) = mpsc::channel(OUTBOUND_QUEUE_CAPACITY);
-    let envelope_sink = EnvelopeSink::websocket(outbound_sender.clone());
-    let writer_session_id = session_id;
+    let (disconnect_signal, mut writer_disconnect) = watch::channel(None);
+    let envelope_sink =
+        EnvelopeSink::websocket(outbound_sender.clone()).with_disconnect(disconnect_signal.clone());
+    let writer_signal = disconnect_signal.clone();
     let writer = tokio::spawn(async move {
-        while let Some(message) = outbound_receiver.recv().await {
-            let message = match message {
+        let close_reason = loop {
+            let outbound = tokio::select! {
+                biased;
+                reason = DisconnectReason::wait(&mut writer_disconnect) => break Some(reason),
+                message = outbound_receiver.recv() => message,
+            };
+            let Some(outbound) = outbound else {
+                break None;
+            };
+            let message = match outbound {
                 WebSocketOutbound::Envelope(envelope) => match serde_json::to_string(&envelope) {
                     Ok(json) => Message::Text(json.into()),
                     Err(error) => {
-                        warn!(
-                            %writer_session_id,
-                            %error,
-                            "failed to encode WebSocket realtime envelope"
-                        );
-                        continue;
+                        warn!(%session_id, %error, "failed to encode WebSocket realtime envelope");
+                        DisconnectReason::ReliableDeliveryFailed.request(&writer_signal);
+                        break Some(DisconnectReason::ReliableDeliveryFailed);
                     }
                 },
                 WebSocketOutbound::PreparedEnvelope(text) => Message::Text(text),
                 WebSocketOutbound::Datagram(bytes) => Message::Binary(bytes),
-                WebSocketOutbound::Close { code, reason } => {
-                    // Close-кадр отправляем последним действием писателя, поэтому
-                    // он всегда обрывает очередь и закрывает сокет.
-                    let close = CloseFrame {
-                        code: u16::try_from(code).unwrap_or(u16::MAX),
-                        reason: reason.into(),
-                    };
-                    let _ = socket_sender.send(Message::Close(Some(close))).await;
-                    break;
-                }
             };
-
-            if let Err(error) = socket_sender.send(message).await {
-                debug!(
-                    %writer_session_id,
-                    %error,
-                    "WebSocket realtime fallback writer closed"
-                );
-                break;
+            let result = tokio::select! {
+                biased;
+                reason = DisconnectReason::wait(&mut writer_disconnect) => break Some(reason),
+                result = socket_sender.send(message) => result,
+            };
+            if let Err(error) = result {
+                debug!(%session_id, %error, "WebSocket realtime fallback writer closed");
+                DisconnectReason::ReliableDeliveryFailed.request(&writer_signal);
+                break None;
+            }
+        };
+        if let Some(reason) = close_reason {
+            let close = CloseFrame {
+                code: reason.close_code() as u16,
+                reason: reason.close_message().into(),
+            };
+            if !matches!(
+                timeout(
+                    CLOSE_TIMEOUT,
+                    socket_sender.send(Message::Close(Some(close)))
+                )
+                .await,
+                Ok(Ok(()))
+            ) {
+                debug!(%session_id, %reason, "could not flush WebSocket close frame");
             }
         }
     });
@@ -111,7 +126,7 @@ async fn handle_socket(state: AppState, session_id: Uuid, socket: WebSocket) {
         let authentication_result = tokio::select! {
             biased;
             _ = lifecycle.wait_for_draining() => {
-                queue_disconnect_close(&outbound_sender, DisconnectReason::ServiceRestarting).await;
+                DisconnectReason::ServiceRestarting.request(&disconnect_signal);
                 return Ok(());
             }
             result = timeout(AUTHENTICATION_TIMEOUT, authentication) => result,
@@ -137,11 +152,12 @@ async fn handle_socket(state: AppState, session_id: Uuid, socket: WebSocket) {
         info!(%session_id, %user_id, %auth_session_id, "authenticated WebSocket realtime fallback session");
         let mut disconnect = state
             .realtime_hub
-            .register_session(
+            .register_session_with_disconnect(
                 session_id,
                 user_id,
                 auth_session_id,
                 DatagramSink::websocket(outbound_sender.clone()),
+                disconnect_signal.clone(),
             )
             .await;
         if !auth_application::auth_session_is_active(&state, &auth_session_id).await? {
@@ -162,14 +178,10 @@ async fn handle_socket(state: AppState, session_id: Uuid, socket: WebSocket) {
             let message = tokio::select! {
                 biased;
                 _ = lifecycle.wait_for_draining() => {
-                    queue_disconnect_close(&outbound_sender, DisconnectReason::ServiceRestarting).await;
+                    DisconnectReason::ServiceRestarting.request(&disconnect_signal);
                     break;
                 }
-                reason = disconnect.changed() => {
-                    let reason = reason
-                        .ok()
-                        .and_then(|()| *disconnect.borrow())
-                        .unwrap_or(DisconnectReason::ServiceRestarting);
+                reason = DisconnectReason::wait(&mut disconnect) => {
                     info!(
                         %session_id,
                         %user_id,
@@ -177,9 +189,6 @@ async fn handle_socket(state: AppState, session_id: Uuid, socket: WebSocket) {
                         ?reason,
                         "closing WebSocket realtime transport after disconnect request"
                     );
-                    // Close-кадр уходит через писателя: если очередь закрыта,
-                    // соединение завершится вместе с сокетом.
-                    queue_disconnect_close(&outbound_sender, reason).await;
                     break;
                 }
                 message = socket_receiver.next() => message,
@@ -232,6 +241,7 @@ async fn handle_socket(state: AppState, session_id: Uuid, socket: WebSocket) {
     }
     .await;
 
+    drop(socket_receiver);
     cleanup_streams(&state, session_id, &stream_ids).await;
     if let Err(error) = result {
         warn!(
@@ -243,12 +253,17 @@ async fn handle_socket(state: AppState, session_id: Uuid, socket: WebSocket) {
     state.realtime_hub.unregister_session(session_id).await;
     drop(envelope_sink);
     drop(outbound_sender);
-    if let Err(error) = writer.await {
-        debug!(
-            %session_id,
-            %error,
-            "WebSocket realtime fallback writer task ended unexpectedly"
-        );
+    let mut writer = writer;
+    match timeout(CLOSE_TIMEOUT * 2, &mut writer).await {
+        Ok(Err(error)) => {
+            debug!(%session_id, %error, "WebSocket realtime writer task ended unexpectedly")
+        }
+        Err(_) => {
+            writer.abort();
+            let _ = writer.await;
+            debug!(%session_id, "aborted stalled WebSocket writer during cleanup");
+        }
+        Ok(Ok(())) => {}
     }
 }
 
@@ -334,23 +349,6 @@ async fn cleanup_streams(
             ?module,
             "cleaned up WebSocket fallback realtime virtual stream"
         );
-    }
-}
-
-// Закрытие проходит через ту же очередь, что и обычные данные сокета.
-async fn queue_disconnect_close(
-    sender: &mpsc::Sender<WebSocketOutbound>,
-    reason: DisconnectReason,
-) {
-    if sender
-        .send(WebSocketOutbound::Close {
-            code: reason.close_code(),
-            reason: reason.close_message(),
-        })
-        .await
-        .is_err()
-    {
-        debug!(%reason, "WebSocket writer closed before disconnect could be queued");
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use cheenhub_contracts::ServerLimits;
 use dioxus::prelude::*;
 
 use crate::features::toast::ToastHandle;
@@ -19,9 +20,56 @@ pub(crate) struct CameraHandle {
     pub(super) generation: Signal<u64>,
     pub(super) backend: Rc<dyn CameraBackend>,
     pub(super) toast: ToastHandle,
+    /// Серверные лимиты качества; `None` — DM-fallback настройки.
+    pub(super) limits: Signal<Option<ServerLimits>>,
 }
 
 impl CameraHandle {
+    /// Возвращает актуальные лимиты качества; `None` — DM-fallback настройки.
+    pub(crate) fn limits(&self) -> Option<ServerLimits> {
+        *self.limits.peek()
+    }
+
+    /// Применяет серверные лимиты к активной сессии и будущим запускам.
+    pub(crate) fn set_limits(&self, limits: Option<ServerLimits>) {
+        let mut stored = self.limits;
+        if *stored.peek() == limits {
+            return;
+        }
+        stored.set(limits);
+        let active_session = self.session.peek().clone();
+        if let Some(session) = active_session {
+            let bitrate = CameraConfig::default()
+                .with_limits(limits)
+                .preset
+                .bitrate_bps;
+            if let Err(error) = session.set_bitrate_bps(bitrate) {
+                warn!(%error, bitrate, "failed to update live camera bitrate");
+                self.fail_bitrate_update(session);
+            }
+        }
+        debug!(
+            camera_bitrate_max_bps = limits.map(|limits| limits.camera_bitrate_max_bps),
+            "updated camera quality limits"
+        );
+    }
+
+    fn fail_bitrate_update(&self, active_session: Rc<dyn CameraSession>) {
+        let mut generation = self.generation;
+        next_generation(&mut generation);
+        let mut session = self.session;
+        session.set(None);
+        let mut status = self.status;
+        let message = "Не удалось изменить качество камеры. Включи камеру повторно.";
+        status.set(CameraStatus::Error(message.to_owned()));
+        self.toast.warning(message.to_owned());
+        spawn(async move {
+            if let Err(error) = active_session.stop().await {
+                warn!(%error, "failed to stop camera after bitrate update failure");
+            }
+        });
+    }
+
     /// Запускает захват камеры с конфигурацией по умолчанию.
     pub(crate) fn start(&self, on_frame: CameraFrameCallback) {
         if matches!(self.status(), CameraStatus::Starting | CameraStatus::Live) {
@@ -33,19 +81,46 @@ impl CameraHandle {
         let mut status = self.status;
         let mut generation = self.generation;
         let toast = self.toast;
+        let handle = self.clone();
+        let config_limits = self.limits();
+        let limits = self.limits;
         let start_generation = next_generation(&mut generation);
         status.set(CameraStatus::Starting);
 
         info!("starting camera capture");
         spawn(async move {
-            let callbacks = camera_callbacks(on_frame.clone(), session, status, generation);
-            match backend.start(CameraConfig::default(), callbacks).await {
+            let callbacks = camera_callbacks(
+                on_frame.clone(),
+                session,
+                status,
+                generation,
+                start_generation,
+            );
+            match backend
+                .start(
+                    CameraConfig::default().with_limits(config_limits),
+                    callbacks,
+                )
+                .await
+            {
                 Ok(next_session) => {
                     if generation() != start_generation {
                         if let Err(error) = next_session.stop().await {
                             warn!(%error, "failed to stop stale camera capture after start");
                         }
                         return;
+                    }
+                    let current_limits = *limits.peek();
+                    if current_limits != config_limits {
+                        let bitrate = CameraConfig::default()
+                            .with_limits(current_limits)
+                            .preset
+                            .bitrate_bps;
+                        if let Err(error) = next_session.set_bitrate_bps(bitrate) {
+                            warn!(%error, bitrate, "failed to apply camera bitrate after startup");
+                            handle.fail_bitrate_update(next_session);
+                            return;
+                        }
                     }
                     session.set(Some(next_session));
                     status.set(CameraStatus::Live);
@@ -107,3 +182,6 @@ impl CameraHandle {
         (self.status)()
     }
 }
+
+#[cfg(test)]
+mod tests;

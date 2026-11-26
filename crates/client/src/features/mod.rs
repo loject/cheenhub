@@ -18,6 +18,8 @@ pub(crate) mod host_settings;
 pub(crate) mod image_picker;
 pub(crate) mod landing;
 pub(crate) mod legal;
+/// Базовые значения лимитов качества для DM-fallback.
+pub(crate) mod limits;
 /// Отображение Markdown сообщений через компоненты Dioxus.
 pub(crate) mod markdown_view;
 /// Единая форма ввода и отправки сообщений.

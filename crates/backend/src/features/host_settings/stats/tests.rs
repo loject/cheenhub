@@ -16,6 +16,7 @@ use crate::features::host_settings::application::HostSettingsError;
 use crate::features::host_settings::infrastructure::InMemoryHostSettingsStore;
 use crate::features::images::infrastructure::InMemoryImageStore;
 use crate::features::push_notifications::application::PushNotifications;
+use crate::features::server_subscriptions::infrastructure::InMemoryServerSubscriptionStore;
 use crate::features::servers::domain::ServerRoomWriteAccess;
 use crate::features::servers::infrastructure::InMemoryServerStore;
 use crate::features::social;
@@ -40,6 +41,8 @@ fn state() -> AppState {
         ),
         host_logs: Arc::new(crate::telemetry::HostLogHub::default()),
         server_store: Arc::new(InMemoryServerStore::default()),
+        subscription_store: Arc::new(InMemoryServerSubscriptionStore::default()),
+        server_quality_changes: Arc::new(Default::default()),
         social_store: Arc::new(InMemorySocialStore::default()),
         text_chat_store: Arc::new(InMemoryTextChatStore::default()),
         chat_attachment_object_store: Arc::new(InMemoryChatAttachmentObjectStore::new(

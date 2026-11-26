@@ -9,10 +9,11 @@ use super::source_picker::{
     ScreenShareSelection, ScreenShareSource, ScreenShareSourcePicker, ScreenShareSourcePickerState,
 };
 use super::source_preview::{self, MonitorPreview};
+use crate::features::limits::effective_screen_share_limit_mbps;
 
 /// Загружает превью и обслуживает результат окна выбора.
 #[component]
-pub(super) fn ScreenSharePickerHost(mut open: Signal<bool>) -> Element {
+pub(super) fn ScreenSharePickerHost() -> Element {
     let screen_share = use_context::<ScreenShareHandle>();
     let screen_share_for_close = screen_share.clone();
     let mut previews = use_resource(source_preview::load_previews);
@@ -32,15 +33,14 @@ pub(super) fn ScreenSharePickerHost(mut open: Signal<bool>) -> Element {
             }
         }
     };
+    let max_bitrate_mbps = effective_screen_share_limit_mbps((screen_share.limits)());
+
     rsx! {
         ScreenShareSourcePicker {
             state: picker_state,
             initial_selection: (screen_share.last_selection)(),
-            on_close: move |_| {
-                screen_share_for_close.clear_pending_on_frame();
-                open.set(false);
-                debug!("screen share source picker closed");
-            },
+            max_bitrate_mbps,
+            on_close: move |_| screen_share_for_close.cancel_picker(),
             on_retry: move |_| {
                 info!("retrying screen share source preview loading");
                 previews.clear();
@@ -53,10 +53,7 @@ pub(super) fn ScreenSharePickerHost(mut open: Signal<bool>) -> Element {
                     frame_rate = ?selection.frame_rate,
                     "screen share source selection accepted"
                 );
-                open.set(false);
-                let mut last_selection = screen_share.last_selection;
-                last_selection.set(Some(selection.clone()));
-                screen_share.start_selected(&selection);
+                screen_share.start_selected(selection);
             },
         }
     }

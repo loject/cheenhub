@@ -10,6 +10,7 @@ use futures_util::StreamExt;
 use crate::features::app::current_user::CurrentUserContext;
 use crate::features::audio_playback::{AudioPlaybackHandle, NotificationSound};
 use crate::features::camera::{CameraHandle, CameraStatus};
+use crate::features::limits::DEFAULT_VOICE_AUDIO_BITRATE_BPS;
 use crate::features::microphone::{MicrophoneHandle, MicrophoneStatus};
 use crate::features::network::NetworkQualityHandle;
 use crate::features::realtime::RealtimeHandle;
@@ -96,6 +97,9 @@ pub(crate) fn VoiceConnectionProvider(children: Element) -> Element {
         use_hook(|| Rc::new(RefCell::new(ToggleNotificationSoundState::default())));
     let connection_notification_sounds =
         use_hook(|| Rc::new(RefCell::new(ConnectionNotificationSoundState::default())));
+    let realtime_bitrate = use_hook(|| Rc::new(RefCell::new(None)));
+    let quality_revision = use_hook(|| Rc::new(Cell::new(None)));
+    let realtime_video_limits = use_hook(|| Rc::new(RefCell::new(None)));
     let handle = VoiceConnectionHandle::new(VoiceConnectionParts {
         state,
         kicked_from_room,
@@ -109,8 +113,13 @@ pub(crate) fn VoiceConnectionProvider(children: Element) -> Element {
         media_session,
         speaking_generations,
         join_generation: join_generation.clone(),
+        realtime_bitrate,
+        quality_revision,
+        realtime_video_limits,
         realtime: realtime.clone(),
         microphone: microphone.clone(),
+        camera: camera.clone(),
+        screen_share: screen_share.clone(),
         playback: playback.clone(),
         current_user: current_user.clone(),
     });
@@ -147,6 +156,7 @@ pub(crate) fn VoiceConnectionProvider(children: Element) -> Element {
     let bitrate_realtime = realtime.clone();
     let bitrate_microphone = microphone.clone();
     let bitrate_state = state;
+    let bitrate_handle = handle.clone();
     use_hook(move || {
         spawn(async move {
             let mut events = realtime::subscribe_server_audio_bitrate(&bitrate_realtime);
@@ -156,6 +166,7 @@ pub(crate) fn VoiceConnectionProvider(children: Element) -> Element {
                 };
                 if !matches!(target.kind, VoiceRoomTargetKind::Server)
                     || target.server_id != event.server_id
+                    || !bitrate_handle.accept_quality_revision(event.quality_revision)
                 {
                     continue;
                 }
@@ -165,6 +176,10 @@ pub(crate) fn VoiceConnectionProvider(children: Element) -> Element {
                     "applying server audio bitrate to microphone"
                 );
                 bitrate_microphone.set_bitrate_bps(event.audio_bitrate_bps);
+                bitrate_handle.record_realtime_bitrate(&event.server_id, event.audio_bitrate_bps);
+                if let Some(limits) = event.limits {
+                    bitrate_handle.apply_realtime_video_limits(&event.server_id, limits);
+                }
             }
         })
     });
@@ -250,7 +265,7 @@ pub(crate) fn VoiceConnectionProvider(children: Element) -> Element {
                 };
                 let confirmed_session_id = session_id.to_string();
                 if matches!(target.kind, VoiceRoomTargetKind::DirectMessage) {
-                    microphone.set_bitrate_bps(cheenhub_contracts::media::VOICE_AUDIO_BITRATE_BPS);
+                    microphone.set_bitrate_bps(DEFAULT_VOICE_AUDIO_BITRATE_BPS);
                 }
                 if !platform_call_active() {
                     match voice_call_platform::set_voice_call_participating(true) {

@@ -20,7 +20,7 @@ impl AuthStore for PostgresAuthStore {
         &self,
         user_id: &Uuid,
     ) -> anyhow::Result<AccountLifecycleGuard> {
-        super::account_lifecycle::lock_postgres(&self.database, user_id).await
+        super::account_lifecycle::lock_postgres(&self.lifecycle_database, user_id).await
     }
 
     async fn account_deletion(&self, user_id: &Uuid) -> anyhow::Result<Option<AccountDeletion>> {
@@ -48,8 +48,25 @@ impl AuthStore for PostgresAuthStore {
         super::postgres_deletion::restore_account(&self.database, token_hash, now).await
     }
 
-    async fn finalize_expired_account_deletions(&self, now: DateTime<Utc>) -> anyhow::Result<u64> {
-        super::postgres_deletion_finalize::finalize_expired_account_deletions(&self.database, now)
+    async fn expired_account_deletion_ids(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<Uuid>> {
+        super::postgres_deletion_finalize::expired_account_deletion_ids(&self.database, now).await
+    }
+
+    async fn claim_account_finalization(
+        &self,
+        user_id: &Uuid,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<bool> {
+        super::postgres_deletion_finalize::claim_account_finalization(&self.database, user_id, now)
+            .await
+    }
+
+    async fn finalize_account_deletion(
+        &self,
+        user_id: &Uuid,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<bool> {
+        super::postgres_deletion_finalize::finalize_account_deletion(&self.database, user_id, now)
             .await
     }
 

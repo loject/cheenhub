@@ -16,17 +16,29 @@ pub(super) fn camera_callbacks(
     session: Signal<Option<Rc<dyn CameraSession>>>,
     status: Signal<CameraStatus>,
     generation: Signal<u64>,
+    start_generation: u64,
 ) -> CameraCallbacks {
     let (events, receiver) = mpsc::unbounded();
-    spawn_camera_callback_relay(receiver, on_frame, session, status, generation);
+    spawn_camera_callback_relay(
+        receiver,
+        on_frame,
+        session,
+        status,
+        generation,
+        start_generation,
+    );
 
     let ended_events = events.clone();
+    let error_events = events.clone();
     CameraCallbacks {
         on_frame: Rc::new(move |frame| {
             let _ = events.unbounded_send(CameraCallbackEvent::Frame(frame));
         }),
         on_ended: Rc::new(move || {
             let _ = ended_events.unbounded_send(CameraCallbackEvent::Ended);
+        }),
+        on_error: Rc::new(move |error| {
+            let _ = error_events.unbounded_send(CameraCallbackEvent::Error(error));
         }),
     }
 }
@@ -37,11 +49,22 @@ fn spawn_camera_callback_relay(
     mut session: Signal<Option<Rc<dyn CameraSession>>>,
     mut status: Signal<CameraStatus>,
     mut generation: Signal<u64>,
+    start_generation: u64,
 ) {
     spawn(async move {
         while let Some(event) = receiver.next().await {
+            if *generation.peek() != start_generation {
+                debug!("ignored stale camera callback");
+                continue;
+            }
             match event {
                 CameraCallbackEvent::Frame(frame) => on_frame(frame),
+                CameraCallbackEvent::Error(error) => {
+                    next_generation(&mut generation);
+                    session.set(None);
+                    warn!(%error, "camera capture failed");
+                    status.set(status_from_error(error));
+                }
                 CameraCallbackEvent::Ended => {
                     let ended_generation_value = next_generation(&mut generation);
                     session.set(None);
@@ -60,6 +83,7 @@ fn spawn_camera_callback_relay(
 enum CameraCallbackEvent {
     Frame(EncodedCameraFrame),
     Ended,
+    Error(CameraError),
 }
 
 pub(super) fn status_from_error(error: CameraError) -> CameraStatus {

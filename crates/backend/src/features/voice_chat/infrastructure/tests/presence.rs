@@ -1,7 +1,6 @@
 //! Проверки хранения голосового присутствия.
 
 use cheenhub_contracts::media::MediaDatagramKind;
-use cheenhub_contracts::video_presets::{CAMERA_BITRATE_LIMIT, SCREEN_SHARE_BITRATE_LIMIT};
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
@@ -18,6 +17,8 @@ fn presence(
     user_id: Uuid,
 ) -> VoicePresence {
     VoicePresence {
+        video_limits: None,
+        microphone_budget: Default::default(),
         microphone_enabled: true,
         output_muted: false,
         realtime_stream_id,
@@ -256,7 +257,11 @@ async fn disconnect_removes_voice_connection_and_video_activity() {
     let camera = key_frame_datagram(MediaDatagramKind::CameraFrame, room_id);
     assert_eq!(
         store
-            .inspect_video_datagram(session_id, &camera, CAMERA_BITRATE_LIMIT)
+            .inspect_video_datagram(
+                session_id,
+                &camera,
+                &store.presence_for_stream(&stream_id, &user_id).unwrap()
+            )
             .await,
         VideoAdmission::Forward
     );
@@ -264,7 +269,11 @@ async fn disconnect_removes_voice_connection_and_video_activity() {
     screen.sequence = 2;
     assert_eq!(
         store
-            .inspect_video_datagram(session_id, &screen, SCREEN_SHARE_BITRATE_LIMIT)
+            .inspect_video_datagram(
+                session_id,
+                &screen,
+                &store.presence_for_stream(&stream_id, &user_id).unwrap()
+            )
             .await,
         VideoAdmission::Forward
     );
@@ -343,7 +352,9 @@ async fn replacing_presence_clears_video_sources_of_previous_session() {
         .inspect_video_datagram(
             old_session,
             &key_frame_datagram(MediaDatagramKind::CameraFrame, room_id),
-            CAMERA_BITRATE_LIMIT,
+            &store
+                .room_presence_for_user(VoicePresenceTargetKind::Server, &room_id, &user_id)
+                .unwrap(),
         )
         .await;
     assert_eq!(store.active_video_source_count().await, 1);

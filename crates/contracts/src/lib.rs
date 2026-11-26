@@ -18,3 +18,8 @@ pub mod realtime;
 
 /// Пресеты разрешения и частоты исходящего видео.
 pub mod video_presets;
+
+/// Лимиты качества по уровню сервера.
+mod server_tier;
+
+pub use server_tier::{ServerLimits, ServerTierResponse};

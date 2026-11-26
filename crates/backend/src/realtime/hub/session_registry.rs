@@ -40,6 +40,7 @@ pub(super) struct SessionRegistry {
 
 impl SessionRegistry {
     /// Регистрирует транспорт один раз и возвращает подписку на его закрытие.
+    #[cfg(test)]
     pub(super) async fn register_session(
         &self,
         session_id: Uuid,
@@ -47,11 +48,30 @@ impl SessionRegistry {
         auth_session_id: Uuid,
         datagrams: DatagramSink,
     ) -> watch::Receiver<Option<DisconnectReason>> {
+        self.register_session_with_disconnect(
+            session_id,
+            user_id,
+            auth_session_id,
+            datagrams,
+            watch::channel(None).0,
+        )
+        .await
+    }
+
+    /// Регистрирует транспорт с общим для писателей сигналом закрытия.
+    pub(super) async fn register_session_with_disconnect(
+        &self,
+        session_id: Uuid,
+        user_id: Uuid,
+        auth_session_id: Uuid,
+        datagrams: DatagramSink,
+        disconnect: watch::Sender<Option<DisconnectReason>>,
+    ) -> watch::Receiver<Option<DisconnectReason>> {
         let mut activity = self.activity.lock().await;
         let receiver = match self.entries.entry(session_id) {
             dashmap::Entry::Occupied(session) => session.get().disconnect.subscribe(),
             dashmap::Entry::Vacant(session) => {
-                let (disconnect, receiver) = watch::channel(None);
+                let receiver = disconnect.subscribe();
                 session.insert(RealtimeSession {
                     id: session_id,
                     user_id,
@@ -139,7 +159,7 @@ impl SessionRegistry {
 
             disconnected += 1;
             activity.disconnected(session.user_id);
-            let _ = session.disconnect.send(Some(reason));
+            reason.request(&session.disconnect);
             false
         });
         let remaining = self.entries.len();

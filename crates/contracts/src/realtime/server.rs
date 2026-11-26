@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::server_tier::ServerLimits;
+
 /// Виды сообщений realtime-модуля управления сервером.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +44,14 @@ pub enum ServerKind {
     RevokeServerMemberRole,
     /// Подтверждает, что роль была отозвана.
     ServerMemberRoleRevoked,
+    /// Подписать надёжный поток на изменения тарифа указанного сервера.
+    WatchServerTier,
+    /// Подтверждает, что поток принимает изменения тарифа.
+    ServerTierWatchReady,
+    /// Снять подписку потока на тариф указанного сервера.
+    UnwatchServerTier,
+    /// Событие об изменении уровня подписки сервера.
+    ServerTierChanged,
 }
 
 /// Событие об изменении назначений авторов или самой палитры ролей сервера.
@@ -55,6 +65,35 @@ pub struct AuthorRolesChanged {
     /// Новая палитра при сохранении ролей; иначе палитра не изменилась.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<ServerRoleEntry>>,
+}
+
+/// Область подписки при открытии и закрытии потока событий тарифа.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerTierWatch {
+    /// Сервер, изменения которого должен получать этот поток.
+    pub server_id: uuid::Uuid,
+    /// Идентификатор наблюдателя; отсутствующее значение сохраняет совместимость со старыми клиентами.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_id: Option<uuid::Uuid>,
+}
+
+/// Событие об изменении уровня подписки сервера и лимитов качества.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerTierChanged {
+    /// Идентификатор сервера, чей уровень изменился.
+    pub server_id: String,
+    /// Числовой уровень сервера (0–3).
+    pub level: u8,
+    /// Количество активных подписок на момент события.
+    pub active_subscription_count: u32,
+    /// Лимиты качества для нового уровня.
+    pub limits: ServerLimits,
+    /// Сохранённый битрейт аудио в бит/с, до применения лимита тарифа.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_audio_bitrate_bps: Option<u32>,
+    /// Монотонная ревизия качества в пределах процесса backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_revision: Option<u64>,
 }
 
 /// Полезная нагрузка запроса для загрузки участников сервера.

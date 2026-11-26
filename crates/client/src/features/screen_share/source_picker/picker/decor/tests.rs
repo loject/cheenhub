@@ -1,7 +1,7 @@
 use super::{
     AssessmentTone, BITRATE_MAX_SUBSCRIBED, BITRATE_MIN, ScreenShareFrameRate,
     ScreenShareResolution, aria_flag, assess, bitrate_fraction, change_for, format_bitrate,
-    optimize, preset_index,
+    optimize, preset_index, scale_max_for, ticks_for,
 };
 
 #[test]
@@ -14,12 +14,30 @@ fn bitrate_is_printed_with_comma_and_without_trailing_zeros() {
 
 #[test]
 fn bitrate_fraction_spans_the_full_subscription_scale() {
-    assert!((bitrate_fraction(BITRATE_MIN) - 0.0).abs() < f64::EPSILON);
-    assert!((bitrate_fraction(BITRATE_MAX_SUBSCRIBED) - 1.0).abs() < f64::EPSILON);
+    assert!((bitrate_fraction(BITRATE_MIN, BITRATE_MAX_SUBSCRIBED) - 0.0).abs() < f64::EPSILON);
+    assert!(
+        (bitrate_fraction(BITRATE_MAX_SUBSCRIBED, BITRATE_MAX_SUBSCRIBED) - 1.0).abs()
+            < f64::EPSILON
+    );
     let free_edge = (1.0 - BITRATE_MIN) / (BITRATE_MAX_SUBSCRIBED - BITRATE_MIN);
-    assert!((bitrate_fraction(1.0) - free_edge).abs() < 1e-9);
-    assert!(bitrate_fraction(0.0) <= 0.0);
-    assert!(bitrate_fraction(9.0) >= 1.0);
+    assert!((bitrate_fraction(1.0, BITRATE_MAX_SUBSCRIBED) - free_edge).abs() < 1e-9);
+    assert!(bitrate_fraction(0.0, BITRATE_MAX_SUBSCRIBED) <= 0.0);
+    assert!(bitrate_fraction(9.0, BITRATE_MAX_SUBSCRIBED) >= 1.0);
+}
+
+#[test]
+fn scale_max_and_ticks_extend_to_level_three_limit() {
+    assert!((scale_max_for(1.5) - BITRATE_MAX_SUBSCRIBED).abs() < 1e-9);
+    assert!((scale_max_for(6.0) - 6.0).abs() < 1e-9);
+    assert!((scale_max_for(5.0) - 5.0).abs() < 1e-9);
+    assert_eq!(
+        ticks_for(5.0).len(),
+        6,
+        "базовый диапазон сохраняет 6 засечек"
+    );
+    assert!(ticks_for(6.0).contains(&6.0));
+    assert!(ticks_for(4.0).contains(&4.0));
+    assert!(ticks_for(6.0).contains(&5.0));
 }
 
 #[test]

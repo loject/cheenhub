@@ -1,15 +1,12 @@
 //! Ползунок битрейта в панели качества.
 //!
-//! Шкала всегда покрывает диапазон до расширенного тарифа, поэтому закрытая
-//! зона видна и подписана. Значение выше бесплатного лимита не применяется:
-//! бегунок возвращается к границе и сообщает об ограничении тарифа.
+//! Шкала покрывает диапазон до заданного лимита, поэтому закрытая зона видна и
+//! подписана. Значение выше лимита не применяется: бегунок возвращается к границе
+//! и сообщает об ограничении тарифа.
 
 use dioxus::prelude::*;
 
-use super::decor::{
-    BITRATE_MAX_FREE, BITRATE_MAX_SUBSCRIBED, BITRATE_MIN, BITRATE_TICKS, bitrate_fraction,
-    format_bitrate,
-};
+use super::decor::{BITRATE_MIN, bitrate_fraction, format_bitrate, scale_max_for, ticks_for};
 
 /// Диаметр бегунка в пикселях, совпадает с [`tailwind.css`].
 const THUMB_DIAMETER_PX: f64 = 18.0;
@@ -48,19 +45,19 @@ pub(super) fn BitrateSlider(
     on_change: EventHandler<f64>,
     on_locked_attempt: EventHandler<()>,
 ) -> Element {
-    let fraction = bitrate_fraction(value);
+    let scale_max = scale_max_for(limit);
+    let fraction = bitrate_fraction(value, scale_max);
     let fill_left = format!("{THUMB_RADIUS_PX}px");
     let fill = fill_width(fraction);
-    let limit_left = center_position(bitrate_fraction(limit));
+    let limit_left = center_position(bitrate_fraction(limit.min(scale_max), scale_max));
     let right_offset = format!("{THUMB_RADIUS_PX}px");
-    let locked = limit < BITRATE_MAX_SUBSCRIBED;
-    let ticks = BITRATE_TICKS
-        .iter()
-        .copied()
+    let locked = limit < scale_max;
+    let ticks = ticks_for(scale_max)
+        .into_iter()
         .map(|tick| TickMark {
             value: tick,
-            left: center_position(bitrate_fraction(tick)),
-            locked: tick > BITRATE_MAX_FREE,
+            left: center_position(bitrate_fraction(tick, scale_max)),
+            locked: tick > limit,
         })
         .collect::<Vec<_>>();
 
@@ -82,7 +79,7 @@ pub(super) fn BitrateSlider(
                     r#type: "range",
                     class: "screen-share-range absolute inset-0 w-full",
                     min: "{BITRATE_MIN}",
-                    max: "{BITRATE_MAX_SUBSCRIBED}",
+                    max: "{scale_max}",
                     step: "0.25",
                     value: "{value}",
                     "aria-label": "Видеобитрейт, Мбит/с",

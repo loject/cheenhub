@@ -89,6 +89,9 @@ pub(super) async fn restore_account(
     token_hash: &str,
     now: DateTime<Utc>,
 ) -> anyhow::Result<bool> {
+    if token_hash.starts_with("finalizing:") {
+        return Ok(false);
+    }
     let tx = db.begin().await?;
     let Some(row) = users::Entity::find()
         .filter(users::Column::DeletionTokenHash.eq(token_hash))

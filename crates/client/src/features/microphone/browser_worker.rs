@@ -20,7 +20,7 @@ use super::browser_errors::js_error_message;
 
 mod control;
 
-const MICROPHONE_UPLINK_WORKER_URL: &str = "/audio/microphone-uplink-worker.js?v=18";
+const MICROPHONE_UPLINK_WORKER_URL: &str = "/audio/microphone-uplink-worker.js?v=19";
 const MICROPHONE_WORKER_WASM_BINDGEN_URL: &str = "/workers/microphone/microphone_worker.js?v=11";
 const MICROPHONE_WORKER_WASM_URL: &str = "/workers/microphone/microphone_worker_bg.wasm?v=11";
 const WORKER_START_TIMEOUT_MS: u32 = 10_000;
@@ -43,18 +43,17 @@ impl BrowserWorkerUplink {
         detach_worker_callbacks_and_terminate(&self.worker);
     }
 
-    pub(super) fn set_bitrate_bps(&self, bitrate_bps: u32) {
+    pub(super) fn set_bitrate_bps(&self, bitrate_bps: u32) -> Result<(), MicrophoneError> {
         let message = Object::new();
-        if set_property(&message, "kind", JsValue::from_str("set-bitrate")).is_ok()
-            && set_property(
-                &message,
-                "bitrateBps",
-                JsValue::from_f64(f64::from(bitrate_bps)),
-            )
-            .is_ok()
-        {
-            let _ = self.worker.post_message(message.as_ref());
-        }
+        set_property(&message, "kind", JsValue::from_str("set-bitrate"))?;
+        set_property(
+            &message,
+            "bitrateBps",
+            JsValue::from_f64(f64::from(bitrate_bps)),
+        )?;
+        self.worker
+            .post_message(message.as_ref())
+            .map_err(microphone_error)
     }
 
     pub(super) fn set_activation_config(

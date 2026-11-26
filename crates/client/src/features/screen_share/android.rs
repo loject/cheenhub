@@ -151,6 +151,11 @@ impl AndroidScreenShareSession {
     }
 }
 impl ScreenShareSession for AndroidScreenShareSession {
+    fn set_bitrate_bps(&self, bitrate_bps: u32) -> Result<(), ScreenShareError> {
+        self.encoder
+            .set_bitrate_bps(bitrate_bps)
+            .map_err(|error| ScreenShareError::new(error.to_string()))
+    }
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), ScreenShareError>> {
         self.stopped.set(true);
         let capture = self.capture.clone();

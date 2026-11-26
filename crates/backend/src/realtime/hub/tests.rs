@@ -371,3 +371,86 @@ async fn datagram_fanout_does_not_echo_to_the_sender() {
         Ok(WebSocketOutbound::Datagram(bytes)) if bytes == Bytes::from_static(b"frame")
     ));
 }
+
+#[tokio::test]
+async fn reliable_fanout_invalidates_only_transport_with_full_queue() {
+    use crate::realtime::sink::{EnvelopeSink, WebSocketOutbound};
+    use cheenhub_contracts::realtime::{NetworkKind, Ping, RealtimeKind, RealtimeModule};
+    let hub = super::RealtimeHub::default();
+    let (slow_sender, _slow_receiver) = tokio::sync::mpsc::channel(1);
+    slow_sender
+        .try_send(WebSocketOutbound::Datagram(bytes::Bytes::new()))
+        .unwrap();
+    let (healthy_sender, mut healthy_receiver) = tokio::sync::mpsc::channel(1);
+    let (slow_signal, slow_disconnect) = tokio::sync::watch::channel(None);
+    let (healthy_signal, healthy_disconnect) = tokio::sync::watch::channel(None);
+    let slow_id = uuid::Uuid::new_v4();
+    let healthy_id = uuid::Uuid::new_v4();
+    let user_id = uuid::Uuid::new_v4();
+    hub.register_stream(
+        slow_id,
+        RealtimeModule::Network,
+        user_id,
+        EnvelopeSink::websocket(slow_sender).with_disconnect(slow_signal),
+    )
+    .await;
+    hub.register_stream(
+        healthy_id,
+        RealtimeModule::Network,
+        user_id,
+        EnvelopeSink::websocket(healthy_sender).with_disconnect(healthy_signal),
+    )
+    .await;
+
+    hub.fanout_to_streams(
+        RealtimeModule::Network,
+        &uuid::Uuid::nil(),
+        RealtimeKind::Network(NetworkKind::Ping),
+        &[slow_id, healthy_id],
+        Ping { sent_at_ms: 42 },
+    )
+    .await;
+
+    assert_eq!(
+        *slow_disconnect.borrow(),
+        Some(super::DisconnectReason::ReliableDeliveryFailed)
+    );
+    assert_eq!(*healthy_disconnect.borrow(), None);
+    assert!(matches!(
+        healthy_receiver.try_recv(),
+        Ok(WebSocketOutbound::PreparedEnvelope(_))
+    ));
+}
+
+#[tokio::test]
+async fn invalidating_stream_requests_transport_reconnect_only_for_target() {
+    let hub = RealtimeHub::default();
+    let target = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let (target_signal, target_disconnect) = tokio::sync::watch::channel(None);
+    let (other_signal, other_disconnect) = tokio::sync::watch::channel(None);
+    let (target_sender, _target_receiver) = tokio::sync::mpsc::channel(1);
+    let (other_sender, _other_receiver) = tokio::sync::mpsc::channel(1);
+    hub.register_stream(
+        target,
+        RealtimeModule::Server,
+        Uuid::new_v4(),
+        EnvelopeSink::websocket(target_sender).with_disconnect(target_signal),
+    )
+    .await;
+    hub.register_stream(
+        other,
+        RealtimeModule::Server,
+        Uuid::new_v4(),
+        EnvelopeSink::websocket(other_sender).with_disconnect(other_signal),
+    )
+    .await;
+
+    hub.invalidate_stream(&target);
+
+    assert_eq!(
+        *target_disconnect.borrow(),
+        Some(super::DisconnectReason::ReliableDeliveryFailed)
+    );
+    assert_eq!(*other_disconnect.borrow(), None);
+}

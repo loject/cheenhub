@@ -1,6 +1,6 @@
 //! Инфраструктура присутствия голосового чата.
 
-use cheenhub_contracts::realtime::VoiceDeviceKind;
+use cheenhub_contracts::{ServerLimits, realtime::VoiceDeviceKind};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 #[cfg(test)]
@@ -13,7 +13,9 @@ use super::media_policy::VideoPublicationTracker;
 use network_quality_rate_limit::NetworkQualityRateLimiter;
 
 mod direct_calls;
+mod microphone_budget;
 mod network_quality_rate_limit;
+pub(crate) use microphone_budget::MicrophoneBudget;
 mod presence_index;
 mod presence_registry;
 mod room_invites;
@@ -54,6 +56,10 @@ pub(crate) struct InMemoryVoicePresenceStore {
 /// Активная запись присутствия в голосовой комнате.
 #[derive(Debug, Clone)]
 pub(crate) struct VoicePresence {
+    /// Актуальные лимиты видео серверной комнаты. `None` использует уровень 0.
+    pub(crate) video_limits: Option<ServerLimits>,
+    /// Общий бюджет Opus-микрофона, сохраняемый при изменении качества.
+    pub(crate) microphone_budget: Arc<MicrophoneBudget>,
     /// Явный выбор микрофона, действующий до выхода или замены присутствия.
     pub(crate) microphone_enabled: bool,
     /// Отключено ли входящее воспроизведение по выбору пользователя.
@@ -114,6 +120,22 @@ pub(crate) struct VoicePresenceTarget {
 }
 
 impl InMemoryVoicePresenceStore {
+    /// Обновляет лимиты активных серверных присутствий и медиамаршрутов.
+    pub(crate) async fn update_server_limits(
+        &self,
+        server_id: &Uuid,
+        limits: ServerLimits,
+        audio_bitrate_bps: u32,
+    ) -> usize {
+        let mut publications = self.video_publications.lock().await;
+        let updated = self
+            .presence
+            .update_server_limits(server_id, limits, audio_bitrate_bps)
+            .await;
+        publications.update_server_limits(*server_id, limits, std::time::Instant::now());
+        updated
+    }
+
     /// Возвращает общий mutex для незавершённых публикаций снимка одной комнаты.
     ///
     /// Вызывающий держит lock от чтения актуального снимка до завершения fanout.
@@ -171,20 +193,25 @@ impl InMemoryVoicePresenceStore {
         presence: VoicePresence,
         confirm_disconnect_other_devices: bool,
     ) -> Result<Vec<VoicePresence>, VoiceJoinConflict> {
+        let mut publications = self.video_publications.lock().await;
         let removed = self
             .presence
             .try_join(presence, confirm_disconnect_other_devices)
             .await?;
+        publications.remove_presences(&removed);
+        drop(publications);
         Ok(self.remove_presence(removed).await)
     }
 
     /// Совместимость с прежними фикстурами присутствия.
     #[cfg(test)]
     pub(crate) async fn join(&self, presence: VoicePresence) -> Vec<VoicePresence> {
+        let mut publications = self.video_publications.lock().await;
         let removed = self.presence.join(presence).await;
+        publications.remove_presences(&removed);
+        drop(publications);
         self.revoke_microphone_uplinks_for(&removed).await;
         self.clear_network_quality_rate_limits_for(&removed).await;
-        self.clear_video_publications_for(&removed).await;
 
         removed
     }
@@ -194,12 +221,14 @@ impl InMemoryVoicePresenceStore {
         &self,
         realtime_stream_id: &Uuid,
     ) -> Vec<VoicePresence> {
-        self.remove_presence(
-            self.presence
-                .leave_realtime_stream(realtime_stream_id)
-                .await,
-        )
-        .await
+        let mut publications = self.video_publications.lock().await;
+        let removed = self
+            .presence
+            .leave_realtime_stream(realtime_stream_id)
+            .await;
+        publications.remove_presences(&removed);
+        drop(publications);
+        self.remove_presence(removed).await
     }
 
     /// Удаляет присутствие для одного потока realtime-модуля в одной комнате.
@@ -210,12 +239,14 @@ impl InMemoryVoicePresenceStore {
         server_id: &Uuid,
         room_id: &Uuid,
     ) -> Vec<VoicePresence> {
-        self.remove_presence(
-            self.presence
-                .leave_room(realtime_stream_id, target_kind, server_id, room_id)
-                .await,
-        )
-        .await
+        let mut publications = self.video_publications.lock().await;
+        let removed = self
+            .presence
+            .leave_room(realtime_stream_id, target_kind, server_id, room_id)
+            .await;
+        publications.remove_presences(&removed);
+        drop(publications);
+        self.remove_presence(removed).await
     }
 
     /// Завершает медиаприсутствие участников личного диалога после блокировки.
@@ -223,12 +254,18 @@ impl InMemoryVoicePresenceStore {
         &self,
         conversation_id: &Uuid,
     ) -> Vec<VoicePresence> {
-        self.remove_presence(
-            self.presence
-                .remove_direct_conversation(conversation_id)
-                .await,
-        )
-        .await
+        let mut publications = self.video_publications.lock().await;
+        let removed = self
+            .presence
+            .remove_target(VoicePresenceTarget {
+                kind: VoicePresenceTargetKind::DirectMessage,
+                server_id: *conversation_id,
+                room_id: *conversation_id,
+            })
+            .await;
+        publications.remove_presences(&removed);
+        drop(publications);
+        self.remove_presence(removed).await
     }
 
     /// Удаляет голосовое присутствие только в комнатах указанного сервера.
@@ -236,8 +273,31 @@ impl InMemoryVoicePresenceStore {
     /// Личные звонки и присутствие на других серверах сохраняются; связанные
     /// uplink-разрешения и состояние видеопубликаций очищаются вместе с presence.
     pub(crate) async fn remove_server(&self, server_id: &Uuid) -> Vec<VoicePresence> {
-        self.remove_presence(self.presence.remove_server(server_id).await)
-            .await
+        let mut publications = self.video_publications.lock().await;
+        let removed = self.presence.remove_server(server_id).await;
+        publications.remove_presences(&removed);
+        drop(publications);
+        self.remove_presence(removed).await
+    }
+
+    /// Удаляет присутствие и связанные медиаресурсы только одной серверной комнаты.
+    pub(crate) async fn remove_server_room(
+        &self,
+        server_id: &Uuid,
+        room_id: &Uuid,
+    ) -> Vec<VoicePresence> {
+        let mut publications = self.video_publications.lock().await;
+        let removed = self
+            .presence
+            .remove_target(VoicePresenceTarget {
+                kind: VoicePresenceTargetKind::Server,
+                server_id: *server_id,
+                room_id: *room_id,
+            })
+            .await;
+        publications.remove_presences(&removed);
+        drop(publications);
+        self.remove_presence(removed).await
     }
 
     /// Удаляет все записи присутствия одного пользователя в одной комнате (kick).
@@ -247,27 +307,21 @@ impl InMemoryVoicePresenceStore {
         server_id: &Uuid,
         room_id: &Uuid,
     ) -> Vec<VoicePresence> {
-        self.remove_presence(
-            self.presence
-                .kick_user_from_room(user_id, server_id, room_id)
-                .await,
-        )
-        .await
+        let mut publications = self.video_publications.lock().await;
+        let removed = self
+            .presence
+            .kick_user_from_room(user_id, server_id, room_id)
+            .await;
+        publications.remove_presences(&removed);
+        drop(publications);
+        self.remove_presence(removed).await
     }
 
     async fn remove_presence(&self, removed: Vec<VoicePresence>) -> Vec<VoicePresence> {
         self.revoke_microphone_uplinks_for(&removed).await;
         self.clear_network_quality_rate_limits_for(&removed).await;
-        self.clear_video_publications_for(&removed).await;
 
         removed
-    }
-
-    async fn clear_video_publications_for(&self, removed: &[VoicePresence]) {
-        self.video_publications
-            .lock()
-            .await
-            .remove_presences(removed);
     }
 
     /// Перечисляет активных участников одной комнаты.

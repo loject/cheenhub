@@ -21,6 +21,8 @@ pub(crate) use disconnect::DisconnectReason;
 pub(crate) use session_activity::{SessionActivity, SessionActivityChange};
 use session_registry::SessionRegistry;
 
+const MAX_SERVER_WATCHES_PER_STREAM: usize = 64;
+
 const SLOW_DATAGRAM_FANOUT_WARN_AFTER: Duration = Duration::from_millis(40);
 const SLOW_DATAGRAM_FANOUT_WARNING_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -51,6 +53,8 @@ struct RealtimeStream {
     module: RealtimeModule,
     /// Аутентифицированный пользователь, открывший поток.
     user_id: Uuid,
+    /// Серверы, на события которых явно подписался этот поток.
+    watched_servers: HashSet<(Uuid, Uuid)>,
     /// Абстракция отправки конвертов через WebTransport или WebSocket.
     send: EnvelopeSink,
 }
@@ -127,6 +131,7 @@ impl RealtimeHub {
                 id: stream_id,
                 module,
                 user_id,
+                watched_servers: HashSet::new(),
                 send,
             });
             debug!(%stream_id, ?module, %user_id, "registered realtime stream");
@@ -137,6 +142,7 @@ impl RealtimeHub {
     ///
     /// Возвращает сигнал, который транспорт обязан обработать завершением
     /// соединения после отзыва связанной auth-сессии или остановки процесса.
+    #[cfg(test)]
     pub(crate) async fn register_session(
         &self,
         session_id: Uuid,
@@ -146,6 +152,26 @@ impl RealtimeHub {
     ) -> watch::Receiver<Option<DisconnectReason>> {
         self.sessions
             .register_session(session_id, user_id, auth_session_id, datagrams)
+            .await
+    }
+
+    /// Регистрирует транспорт с общим сигналом закрытия.
+    pub(crate) async fn register_session_with_disconnect(
+        &self,
+        session_id: Uuid,
+        user_id: Uuid,
+        auth_session_id: Uuid,
+        datagrams: DatagramSink,
+        disconnect: watch::Sender<Option<DisconnectReason>>,
+    ) -> watch::Receiver<Option<DisconnectReason>> {
+        self.sessions
+            .register_session_with_disconnect(
+                session_id,
+                user_id,
+                auth_session_id,
+                datagrams,
+                disconnect,
+            )
             .await
     }
 
@@ -280,6 +306,13 @@ impl RealtimeHub {
         debug!(%stream_id, "unregistered realtime stream");
     }
 
+    /// Инициирует переподключение транспорта, которому нельзя гарантировать доставку события.
+    pub(crate) fn invalidate_stream(&self, stream_id: &Uuid) {
+        if let Some(stream) = self.streams.get(stream_id) {
+            stream.send.invalidate();
+        }
+    }
+
     /// Возвращает идентификаторы и владельцев потоков модуля без проверок доступа.
     ///
     /// Принимающий модуль самостоятельно определяет допустимых получателей.
@@ -287,6 +320,58 @@ impl RealtimeHub {
         self.streams
             .iter()
             .filter(|stream| stream.module == module)
+            .map(|stream| RealtimeRecipient {
+                stream_id: stream.id,
+                user_id: stream.user_id,
+            })
+            .collect()
+    }
+
+    /// Меняет подписку существующего потока на сервер после проверки доступа владельцем модуля.
+    ///
+    /// Повторная регистрация идемпотентна. Возвращает `false`, если поток отсутствует
+    /// или новая подписка превысила лимит наблюдателей потока.
+    pub(crate) fn set_server_watch(
+        &self,
+        stream_id: Uuid,
+        server_id: Uuid,
+        watch_id: Uuid,
+        enabled: bool,
+    ) -> bool {
+        if let Some(mut stream) = self.streams.get_mut(&stream_id) {
+            if enabled {
+                let key = (server_id, watch_id);
+                if !stream.watched_servers.contains(&key)
+                    && stream.watched_servers.len() >= MAX_SERVER_WATCHES_PER_STREAM
+                {
+                    return false;
+                }
+                stream.watched_servers.insert(key);
+            } else {
+                stream.watched_servers.remove(&(server_id, watch_id));
+            }
+            debug!(%stream_id, %server_id, %watch_id, enabled, "updated realtime server watch");
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Возвращает только подписанные потоки модуля для последующей проверки членства.
+    pub(crate) fn watching_recipients(
+        &self,
+        module: RealtimeModule,
+        server_id: &Uuid,
+    ) -> Vec<RealtimeRecipient> {
+        self.streams
+            .iter()
+            .filter(|stream| {
+                stream.module == module
+                    && stream
+                        .watched_servers
+                        .iter()
+                        .any(|(watched, _)| watched == server_id)
+            })
             .map(|stream| RealtimeRecipient {
                 stream_id: stream.id,
                 user_id: stream.user_id,
@@ -340,6 +425,9 @@ impl RealtimeHub {
                     ?module, ?kind, %server_id, %error,
                     "failed to prepare realtime fanout envelope"
                 );
+                for stream in &streams {
+                    stream.send.invalidate();
+                }
                 return;
             }
         };
@@ -349,10 +437,7 @@ impl RealtimeHub {
             let prepared = &prepared;
             async move {
                 if let Err(error) = stream.send.send_prepared_envelope(prepared).await {
-                    let transport = match &stream.send {
-                        EnvelopeSink::WebTransport(_) => "webtransport",
-                        EnvelopeSink::WebSocket(_) => "websocket",
-                    };
+                    let transport = stream.send.transport_name();
                     let started_at = Instant::now();
                     warn!(
                         stream_id = %stream.id,

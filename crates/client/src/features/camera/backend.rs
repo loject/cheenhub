@@ -3,9 +3,10 @@
 use std::fmt;
 use std::rc::Rc;
 
-use cheenhub_contracts::video_presets::{
-    CAMERA_BITRATE_LIMIT, VideoEncodingSettings, VideoStreamSource,
-};
+use cheenhub_contracts::ServerLimits;
+use cheenhub_contracts::video_presets::{VideoEncodingSettings, VideoStreamSource};
+
+use crate::features::limits::DEFAULT_CAMERA_BITRATE_BPS;
 use futures_util::future::LocalBoxFuture;
 
 /// Callback, вызываемый для каждого закодированного кадра камеры.
@@ -33,10 +34,17 @@ pub(crate) struct CameraConfig {
 impl CameraConfig {
     /// Возвращает числовые параметры выбранного пресета камеры.
     pub(crate) fn preset_spec(&self) -> VideoEncodingSettings {
-        VideoEncodingSettings {
-            bitrate_bps: CAMERA_BITRATE_LIMIT.max_bitrate_bps,
-            ..self.preset
+        self.preset
+    }
+
+    /// Настраивает предельный битрейт пресета из серверных лимитов.
+    ///
+    /// При отсутствии лимитов конфигурация остаётся на DM-fallback значениях.
+    pub(crate) fn with_limits(mut self, limits: Option<ServerLimits>) -> Self {
+        if let Some(limits) = limits {
+            self.preset.bitrate_bps = limits.camera_bitrate_max_bps;
         }
+        self
     }
 }
 
@@ -49,7 +57,7 @@ impl Default for CameraConfig {
                 width: 1280,
                 height: 720,
                 max_fps: 24,
-                bitrate_bps: CAMERA_BITRATE_LIMIT.max_bitrate_bps,
+                bitrate_bps: DEFAULT_CAMERA_BITRATE_BPS,
             },
         }
     }
@@ -62,6 +70,8 @@ pub(crate) struct CameraCallbacks {
     pub(crate) on_frame: CameraFrameCallback,
     /// Callback завершения захвата.
     pub(crate) on_ended: CameraEndedCallback,
+    /// Сообщает о неустранимой ошибке действующего захвата или кодировщика.
+    pub(crate) on_error: Rc<dyn Fn(CameraError)>,
 }
 
 /// Один закодированный кадр камеры.
@@ -102,6 +112,9 @@ pub(crate) enum CameraStatus {
 
 /// Активная сессия камеры.
 pub(crate) trait CameraSession {
+    /// Запрашивает новый целевой битрейт в битах в секунду без перезапуска захвата.
+    fn set_bitrate_bps(&self, bitrate_bps: u32) -> Result<(), CameraError>;
+
     /// Останавливает захват и освобождает ресурсы backend'а.
     fn stop(&self) -> LocalBoxFuture<'static, Result<(), CameraError>>;
 }

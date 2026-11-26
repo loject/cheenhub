@@ -475,3 +475,105 @@ async fn list_rejects_invalid_access_token() {
 
     assert!(list(&state, "not-a-token").await.is_err());
 }
+
+#[tokio::test]
+async fn deleting_room_removes_media_routes_and_notifies_its_participants() {
+    use crate::features::voice_chat::infrastructure::VoicePresenceTargetKind;
+    use crate::realtime::{EnvelopeSink, WebSocketOutbound};
+    use cheenhub_contracts::realtime::{
+        JoinVoiceRoom, RealtimeEnvelope, RealtimeModule, VoiceRoomSnapshot,
+    };
+
+    let state = state();
+    let auth = auth_application::register(
+        &state,
+        RegisterRequest {
+            nickname: "delete_room_owner".into(),
+            email: "delete-room-owner@example.com".into(),
+            password: "password123".into(),
+            accepts_terms: true,
+            accepts_personal_data: true,
+        },
+    )
+    .await
+    .unwrap();
+    let user_id = Uuid::parse_str(&auth.user.id).unwrap();
+    let server = create(
+        &state,
+        &auth.access_token,
+        CreateServerRequest {
+            name: "Voice".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .server;
+    let room = create_room(
+        &state,
+        &auth.access_token,
+        server.id.clone(),
+        CreateServerRoomRequest {
+            name: "voice".into(),
+            kind: ServerRoomKind::Voice,
+            write_access: Default::default(),
+        },
+    )
+    .await
+    .unwrap()
+    .room;
+    let (stream_id, session_id) = (Uuid::new_v4(), Uuid::new_v4());
+    state
+        .realtime_hub
+        .register_test_session_with_id(session_id, user_id, Uuid::new_v4())
+        .await;
+    let request: JoinVoiceRoom =
+        serde_json::from_value(serde_json::json!({"server_id":server.id, "room_id":room.id}))
+            .unwrap();
+    crate::features::voice_chat::application::join_room(
+        &state, stream_id, session_id, &auth.user, &user_id, request,
+    )
+    .await
+    .unwrap();
+    let (outbound, mut notifications) = tokio::sync::mpsc::channel(2);
+    state
+        .realtime_hub
+        .register_stream(
+            stream_id,
+            RealtimeModule::VoiceChat,
+            user_id,
+            EnvelopeSink::websocket(outbound),
+        )
+        .await;
+
+    delete_room(
+        &state,
+        &auth.access_token,
+        server.id.clone(),
+        room.id.clone(),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        state
+            .voice_presence_store
+            .media_route_for_session(
+                VoicePresenceTargetKind::Server,
+                &Uuid::parse_str(&room.id).unwrap(),
+                &session_id,
+                &user_id
+            )
+            .is_none()
+    );
+    let WebSocketOutbound::PreparedEnvelope(json) = notifications
+        .try_recv()
+        .expect("ожидался снимок участников")
+    else {
+        panic!("ожидался конверт")
+    };
+    let event: RealtimeEnvelope = serde_json::from_str(json.as_str()).unwrap();
+    let snapshot: VoiceRoomSnapshot = serde_json::from_value(event.payload).unwrap();
+    assert_eq!(snapshot.server_id, server.id);
+    assert_eq!(snapshot.room_id, room.id);
+    assert!(snapshot.participants.is_empty());
+}

@@ -16,6 +16,8 @@ fn presence(
     target_kind: VoicePresenceTargetKind,
 ) -> VoicePresence {
     VoicePresence {
+        video_limits: None,
+        microphone_budget: Default::default(),
         microphone_enabled: true,
         output_muted: false,
         realtime_stream_id: Uuid::new_v4(),
@@ -394,4 +396,56 @@ async fn personal_voice_call_remains_single_device_even_with_distinct_auth_sessi
         .await;
     assert_eq!(participants.len(), 1);
     assert_eq!(participants[0].session_id, second.session_id);
+}
+
+#[tokio::test]
+async fn microphone_budget_survives_repeated_join_and_transport_reconnect() {
+    let store = InMemoryVoicePresenceStore::default();
+    let user = Uuid::new_v4();
+    let auth = Uuid::new_v4();
+    let room = Uuid::new_v4();
+    let first = presence(
+        user,
+        auth,
+        Uuid::new_v4(),
+        room,
+        VoicePresenceTargetKind::Server,
+    );
+    first.microphone_budget.set_limit(32_000);
+    store.try_join(first.clone(), false).await.unwrap();
+    assert!(first.microphone_budget.admit(8_000));
+
+    let repeated = VoicePresence {
+        microphone_budget: Default::default(),
+        ..first.clone()
+    };
+    repeated.microphone_budget.set_limit(32_000);
+    store.try_join(repeated, false).await.unwrap();
+    let current = store
+        .presence_for_stream(&first.realtime_stream_id, &user)
+        .unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &current.microphone_budget,
+        &first.microphone_budget
+    ));
+    assert!(!current.microphone_budget.admit(7_999));
+
+    store.leave_realtime_stream(&first.realtime_stream_id).await;
+    let reconnect = presence(
+        user,
+        auth,
+        Uuid::new_v4(),
+        room,
+        VoicePresenceTargetKind::Server,
+    );
+    reconnect.microphone_budget.set_limit(32_000);
+    store.try_join(reconnect.clone(), false).await.unwrap();
+    let current = store
+        .presence_for_stream(&reconnect.realtime_stream_id, &user)
+        .unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &current.microphone_budget,
+        &first.microphone_budget
+    ));
+    assert!(!current.microphone_budget.admit(7_999));
 }

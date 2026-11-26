@@ -1,5 +1,6 @@
 use super::{
-    api_base_url, parse_edge_http_port, parse_https_port, parse_webtransport_port, socket_addr_from,
+    api_base_url, parse_bool_flag, parse_edge_http_port, parse_https_port,
+    parse_temporary_subscriptions_api_enabled, parse_webtransport_port, socket_addr_from,
 };
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -98,4 +99,36 @@ fn edge_port_requires_https_and_distinct_port() {
             "{port}"
         );
     }
+}
+
+#[test]
+fn temporary_subscriptions_api_flag_defaults_to_disabled() {
+    assert!(!parse_temporary_subscriptions_api_enabled(None).unwrap());
+    assert!(!parse_temporary_subscriptions_api_enabled(Some("")).unwrap());
+    assert!(!parse_temporary_subscriptions_api_enabled(Some("  ")).unwrap());
+}
+
+#[test]
+fn temporary_subscriptions_api_flag_parses_known_values() {
+    for value in ["true", "1", "yes", "y"] {
+        assert!(
+            parse_temporary_subscriptions_api_enabled(Some(value)).unwrap(),
+            "{value}"
+        );
+    }
+    for value in ["false", "0", "no", "n"] {
+        assert!(
+            !parse_temporary_subscriptions_api_enabled(Some(value)).unwrap(),
+            "{value}"
+        );
+    }
+    assert!(parse_temporary_subscriptions_api_enabled(Some("maybe")).is_err());
+}
+
+#[test]
+fn parse_bool_flag_accepts_truthy_and_falsy_variants() {
+    assert!(parse_bool_flag("FLAG", "TRUE").unwrap());
+    assert!(parse_bool_flag("FLAG", " yes ").unwrap());
+    assert!(!parse_bool_flag("FLAG", "0").unwrap());
+    assert!(parse_bool_flag("FLAG", "off").is_err());
 }

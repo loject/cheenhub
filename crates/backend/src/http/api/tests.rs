@@ -10,5 +10,6 @@ use super::*;
 /// обнаруживалось до запуска сервера.
 #[test]
 fn router_builds_without_invalid_path_patterns() {
-    let _router: Router<AppState> = router();
+    let _router: Router<AppState> = router(true);
+    let _router: Router<AppState> = router(false);
 }

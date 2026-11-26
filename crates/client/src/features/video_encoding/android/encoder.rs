@@ -16,6 +16,8 @@ use super::super::backend::{
     VideoFrameEncoder,
 };
 
+mod bitrate;
+
 const MIME_VP9: &str = "video/x-vnd.on2.vp9";
 const CONFIGURE_FLAG_ENCODE: i32 = 1;
 const BUFFER_FLAG_KEY_FRAME: i32 = 1;

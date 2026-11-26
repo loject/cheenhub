@@ -423,6 +423,8 @@ fn server_audio_bitrate_envelope_round_trips() {
         ServerAudioBitrate {
             server_id: Uuid::new_v4().to_string(),
             audio_bitrate_bps: 48_000,
+            quality_revision: None,
+            limits: None,
         },
     )
     .expect("payload serializes");
@@ -501,6 +503,8 @@ fn voice_room_snapshot_with_audio_bitrate_round_trips() {
             joined_at: "2026-09-01T00:00:00Z".to_owned(),
         }],
         audio_bitrate_bps: Some(48_000),
+        quality_revision: None,
+        limits: None,
     };
 
     let json = serde_json::to_string(&snapshot).expect("snapshot serializes");

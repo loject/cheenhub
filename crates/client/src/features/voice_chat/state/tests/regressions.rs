@@ -47,7 +47,7 @@ fn late_precise_eviction_replaces_kick_after_snapshot_removed_own_session() {
         let mut own = participant(CURRENT_USER_ID);
         own.session_id = own_session_id.to_string();
         let joined_at = own.joined_at.clone();
-        let (handle, _) = voice_handle(VoiceConnectionState::Connected {
+        let (handle, ..) = voice_handle(VoiceConnectionState::Connected {
             target: target.clone(),
             participants: vec![own],
         });
@@ -89,7 +89,7 @@ fn late_precise_eviction_replaces_generic_notice_after_same_user_snapshot() {
         let mut own = participant(CURRENT_USER_ID);
         own.session_id = own_session_id.to_string();
         let joined_at = own.joined_at.clone();
-        let (handle, _) = voice_handle(VoiceConnectionState::Connected {
+        let (handle, ..) = voice_handle(VoiceConnectionState::Connected {
             target: target.clone(),
             participants: vec![own],
         });
@@ -129,7 +129,7 @@ fn delayed_eviction_of_old_presence_cannot_disconnect_rejoined_transport() {
         let mut own = participant(CURRENT_USER_ID);
         own.session_id = session_id.to_string();
         own.joined_at = "2026-10-31T10:00:02Z".into();
-        let (handle, _) = voice_handle(VoiceConnectionState::Connected {
+        let (handle, ..) = voice_handle(VoiceConnectionState::Connected {
             target: target.clone(),
             participants: vec![own],
         });
@@ -163,7 +163,7 @@ fn delayed_eviction_during_join_cannot_cancel_new_presence() {
     with_dioxus_runtime(|| {
         let target = VoiceRoomTarget::server("server".into(), "room".into(), "Общая".into());
         let session_id = Uuid::new_v4().to_string();
-        let (handle, _) = voice_handle(VoiceConnectionState::Connecting {
+        let (handle, ..) = voice_handle(VoiceConnectionState::Connecting {
             target: target.clone(),
         });
         let event: VoicePresenceEvicted = serde_json::from_value(serde_json::json!({
@@ -187,6 +187,7 @@ fn delayed_eviction_during_join_cannot_cancel_new_presence() {
                 snapshot: snapshot(&target, vec![own]),
                 self_session_id: session_id,
                 audio_bitrate_bps: 48_000,
+                limits: None,
             },
         );
 

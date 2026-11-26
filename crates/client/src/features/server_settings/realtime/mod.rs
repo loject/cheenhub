@@ -1,17 +1,22 @@
-//! Server settings realtime helpers.
+//! Realtime-запросы и подписки настроек сервера.
 
 use cheenhub_contracts::realtime::{
     AssignServerMemberRole, KickServerInviteMember, KickServerMember, ListServerInvites,
-    ListServerMembers, ListServerRoles, RealtimeKind, RealtimeModule, RevokeServerInvite,
-    RevokeServerMemberRole, SaveServerRoles, ServerInviteList, ServerInviteMemberKicked,
-    ServerInviteRevoked, ServerKind, ServerMemberKicked, ServerMemberList,
-    ServerMemberRoleAssigned, ServerMemberRoleRevoked, ServerRoleDraft, ServerRoleList,
-    ServerRolesSaved,
+    ListServerMembers, ListServerRoles, RealtimeEnvelope, RealtimeKind, RealtimeModule,
+    RevokeServerInvite, RevokeServerMemberRole, SaveServerRoles, ServerInviteList,
+    ServerInviteMemberKicked, ServerInviteRevoked, ServerKind, ServerMemberKicked,
+    ServerMemberList, ServerMemberRoleAssigned, ServerMemberRoleRevoked, ServerRoleDraft,
+    ServerRoleList, ServerRolesSaved, ServerTierChanged,
 };
+
+use futures_util::StreamExt;
 
 use crate::features::realtime::{RealtimeError, RealtimeHandle};
 
-/// Loads server invite links through the realtime session.
+mod tier_watch;
+pub(super) use tier_watch::{TierWatchState, use_server_tier_watch};
+
+/// Загружает приглашения сервера через realtime.
 pub(super) async fn list_server_invites(
     realtime: &RealtimeHandle,
     server_id: String,
@@ -25,7 +30,7 @@ pub(super) async fn list_server_invites(
         .await
 }
 
-/// Loads server members through the realtime session.
+/// Загружает участников сервера через realtime.
 pub(super) async fn list_server_members(
     realtime: &RealtimeHandle,
     server_id: String,
@@ -39,7 +44,7 @@ pub(super) async fn list_server_members(
         .await
 }
 
-/// Revokes one server invite through the realtime session.
+/// Отзывает приглашение сервера через realtime.
 pub(super) async fn revoke_server_invite(
     realtime: &RealtimeHandle,
     server_id: String,
@@ -54,7 +59,7 @@ pub(super) async fn revoke_server_invite(
         .await
 }
 
-/// Kicks a member that joined through a server invite.
+/// Исключает участника, присоединившегося по приглашению.
 pub(super) async fn kick_server_invite_member(
     realtime: &RealtimeHandle,
     server_id: String,
@@ -74,7 +79,7 @@ pub(super) async fn kick_server_invite_member(
         .await
 }
 
-/// Kicks an active server member.
+/// Исключает активного участника сервера.
 pub(super) async fn kick_server_member(
     realtime: &RealtimeHandle,
     server_id: String,
@@ -94,7 +99,7 @@ pub(super) async fn kick_server_member(
         .await
 }
 
-/// Loads server roles through the realtime session.
+/// Загружает роли сервера через realtime.
 pub(super) async fn list_server_roles(
     realtime: &RealtimeHandle,
     server_id: String,
@@ -108,7 +113,7 @@ pub(super) async fn list_server_roles(
         .await
 }
 
-/// Saves server roles through the realtime session.
+/// Сохраняет роли сервера через realtime.
 pub(super) async fn save_server_roles(
     realtime: &RealtimeHandle,
     server_id: String,
@@ -123,7 +128,7 @@ pub(super) async fn save_server_roles(
         .await
 }
 
-/// Assigns a custom role to a server member.
+/// Назначает пользовательскую роль участнику сервера.
 pub(super) async fn assign_server_member_role(
     realtime: &RealtimeHandle,
     server_id: String,
@@ -143,7 +148,7 @@ pub(super) async fn assign_server_member_role(
         .await
 }
 
-/// Revokes a custom role from a server member.
+/// Отзывает пользовательскую роль участника сервера.
 pub(super) async fn revoke_server_member_role(
     realtime: &RealtimeHandle,
     server_id: String,
@@ -162,3 +167,47 @@ pub(super) async fn revoke_server_member_role(
         )
         .await
 }
+
+/// Декодирует событие изменения уровня тарифа сервера, отбрасывая события других серверов.
+fn decode_server_tier_changed(
+    envelope: RealtimeEnvelope,
+    server_id: &str,
+) -> Option<ServerTierChanged> {
+    if envelope.module != RealtimeModule::Server
+        || envelope.kind != RealtimeKind::Server(ServerKind::ServerTierChanged)
+    {
+        return None;
+    }
+    let event = serde_json::from_value::<ServerTierChanged>(envelope.payload).ok()?;
+    if event.server_id != server_id {
+        return None;
+    }
+    Some(event)
+}
+
+/// Подписывает настройки сервера на события изменения уровня тарифа этого сервера.
+///
+/// Полученные события превращаются в почтовый ящик для вызывающей функции; задача
+/// завершается при падении отправителя, чтобы не держать подписку впустую.
+pub(super) fn subscribe_server_tier_changed(
+    realtime: &RealtimeHandle,
+    server_id: String,
+) -> futures_channel::mpsc::UnboundedReceiver<ServerTierChanged> {
+    let events = realtime.subscribe_events();
+    let (sender, receiver) = futures_channel::mpsc::unbounded();
+    dioxus::prelude::spawn(async move {
+        let mut events = events;
+        while let Some(envelope) = events.next().await {
+            let Some(event) = decode_server_tier_changed(envelope, &server_id) else {
+                continue;
+            };
+            if sender.unbounded_send(event).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+#[cfg(test)]
+mod tests;

@@ -19,21 +19,25 @@ use axum::{
     routing::get,
 };
 use tower_http::{
-    cors::{AllowOrigin, CorsLayer},
+    cors::{AllowOrigin, CorsLayer, ExposeHeaders},
     trace::TraceLayer,
 };
 
+use crate::features::server_subscriptions::TEMPORARY_API_HEADER;
 use crate::state::AppState;
 
 /// Собирает HTTP-роутер бэкенда.
-pub(crate) fn router(state: AppState) -> Router {
-    let cors = cors_layer(&state.cheenhub_client_base_url);
+pub(crate) fn router(state: AppState, enable_temporary_subscriptions_api: bool) -> Router {
+    let cors = cors_layer(
+        &state.cheenhub_client_base_url,
+        enable_temporary_subscriptions_api,
+    );
 
     let router = Router::new()
         // Служебный маршрут лежит вне /api, чтобы его нельзя было спутать с
         // продуктовым API: он отвечает только о готовности процесса.
         .route("/health", get(api::health))
-        .nest("/api", api::router())
+        .nest("/api", api::router(enable_temporary_subscriptions_api))
         .fallback(api::not_found);
     mount_static_site(router, Path::new("web-public"))
         .with_state(state)
@@ -60,7 +64,7 @@ where
 mod tests;
 
 /// Строит CORS-слой.
-fn cors_layer(client_base_url: &str) -> CorsLayer {
+fn cors_layer(client_base_url: &str, enable_temporary_subscriptions_api: bool) -> CorsLayer {
     let configured_origin = match client_base_url.trim_end_matches('/').parse::<HeaderValue>() {
         Ok(origin) => Some(origin),
         Err(error) => {
@@ -91,6 +95,9 @@ fn cors_layer(client_base_url: &str) -> CorsLayer {
             Method::DELETE,
         ])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .expose_headers(ExposeHeaders::list(
+            enable_temporary_subscriptions_api.then_some(TEMPORARY_API_HEADER),
+        ))
 }
 
 /// Проверяет origin вида:

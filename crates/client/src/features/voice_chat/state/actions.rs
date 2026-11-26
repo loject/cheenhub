@@ -1,12 +1,13 @@
 //! Realtime-действия, привязанные к цели голосового подключения.
 
-use cheenhub_contracts::media::VOICE_AUDIO_BITRATE_BPS;
+use cheenhub_contracts::ServerLimits;
 use cheenhub_contracts::realtime::{RejectionCode, VoiceRoomParticipant, VoiceRoomSnapshot};
 use cheenhub_contracts::rest::AuthUser;
 
 use crate::features::realtime::{RealtimeError, RealtimeHandle};
 
 use super::target::{VoiceRoomTarget, VoiceRoomTargetKind};
+use crate::features::limits::DEFAULT_VOICE_AUDIO_BITRATE_BPS;
 use crate::features::voice_chat::realtime;
 
 /// Результат входа, который применяется только после проверки актуальности операции.
@@ -17,6 +18,8 @@ pub(super) struct JoinedVoiceRoom {
     pub(super) self_session_id: String,
     /// Целевой битрейт микрофона для выбранной комнаты.
     pub(super) audio_bitrate_bps: u32,
+    /// Серверные лимиты качества уровня сервера; `None` — DM-fallback настройки.
+    pub(super) limits: Option<ServerLimits>,
 }
 
 /// Отказывает в отправке медиа, если сервер не подтвердил реальную голосовую сессию.
@@ -37,7 +40,7 @@ pub(super) async fn join_target(
     microphone_enabled: bool,
     confirm_disconnect_other_devices: bool,
 ) -> Result<JoinedVoiceRoom, RealtimeError> {
-    let (response, audio_bitrate_bps) = match target.kind {
+    let (response, audio_bitrate_bps, limits) = match target.kind {
         VoiceRoomTargetKind::Server => {
             let response = realtime::join_room(
                 realtime,
@@ -49,8 +52,9 @@ pub(super) async fn join_target(
             .await?;
             let bitrate = response
                 .audio_bitrate_bps
-                .unwrap_or(VOICE_AUDIO_BITRATE_BPS);
-            (response, bitrate)
+                .unwrap_or(DEFAULT_VOICE_AUDIO_BITRATE_BPS);
+            let limits = response.limits;
+            (response, bitrate, limits)
         }
         VoiceRoomTargetKind::DirectMessage => {
             let response = realtime::join_direct_message_room(
@@ -60,7 +64,7 @@ pub(super) async fn join_target(
                 confirm_disconnect_other_devices,
             )
             .await?;
-            (response, VOICE_AUDIO_BITRATE_BPS)
+            (response, DEFAULT_VOICE_AUDIO_BITRATE_BPS, None)
         }
     };
     let self_session_id = match confirmed_voice_session_id(&response) {
@@ -82,6 +86,7 @@ pub(super) async fn join_target(
         snapshot: response,
         self_session_id,
         audio_bitrate_bps,
+        limits,
     })
 }
 

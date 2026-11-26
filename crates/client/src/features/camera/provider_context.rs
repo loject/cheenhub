@@ -18,12 +18,14 @@ pub(crate) fn CameraProvider(children: Element) -> Element {
     let generation = use_signal(|| 0);
     let toast = use_context::<ToastHandle>();
     let backend = default_backend();
+    let limits = use_signal(|| None::<cheenhub_contracts::ServerLimits>);
     let handle = CameraHandle {
         status,
         session,
         generation,
         backend,
         toast,
+        limits,
     };
     use_context_provider(move || handle.clone());
 

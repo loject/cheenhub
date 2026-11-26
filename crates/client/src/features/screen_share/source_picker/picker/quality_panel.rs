@@ -1,7 +1,8 @@
 //! Панель качества демонстрации экрана.
 //!
 //! Панель позволяет выбрать произвольную комбинацию разрешения и частоты кадров,
-//! включая 1440p, 4K и 60 FPS. Битрейт по-прежнему ограничен бесплатным тарифом.
+//! включая 1440p, 4K и 60 FPS. Битрейт ограничен лимитом уровня сервера и пинками
+//! ползунка.
 
 use dioxus::prelude::*;
 
@@ -10,9 +11,7 @@ pub(super) use super::decor::QualityChange;
 use super::super::model::{ScreenShareFrameRate, ScreenShareResolution};
 use super::assessment_card::AssessmentCard;
 use super::bitrate_slider::BitrateSlider;
-use super::decor::{
-    BITRATE_MAX_FREE, QUALITY_PRESETS, assess, change_for, format_bitrate, optimize, preset_index,
-};
+use super::decor::{QUALITY_PRESETS, assess, change_for, format_bitrate, optimize, preset_index};
 use super::preset_grid::PresetGrid;
 use super::segmented::{Segmented, SegmentedOption};
 
@@ -26,11 +25,17 @@ enum Upsell {
 }
 
 /// Показывает пресеты, расширенные настройки и итоговую оценку качества.
+///
+/// `max_bitrate_mbps` — предельный битрейт демонстрации экрана для уровня
+/// сервера; значения выше него не применяются.
 #[component]
 pub(super) fn QualityPanel(
     resolution: ScreenShareResolution,
     frame_rate: ScreenShareFrameRate,
     bitrate_bps: u32,
+    automatic_bitrate: bool,
+    on_automatic_bitrate: EventHandler<()>,
+    max_bitrate_mbps: f64,
     on_change: EventHandler<QualityChange>,
     on_bitrate_change: EventHandler<u32>,
 ) -> Element {
@@ -69,7 +74,7 @@ pub(super) fn QualityPanel(
             div { class: "flex items-center justify-between gap-2",
                 h3 { class: "text-[13.5px] font-semibold tracking-tight text-white", "Качество демонстрации" }
                 span { class: "shrink-0 rounded-full border border-zinc-800 bg-white/[.03] px-2 py-0.5 text-[10.5px] font-medium text-zinc-400",
-                    "Бесплатный доступ"
+                    "Доступно до {format_bitrate(max_bitrate_mbps)} Мбит/с"
                 }
             }
 
@@ -173,7 +178,16 @@ pub(super) fn QualityPanel(
 
                             div {
                                 div { class: "mb-1 flex items-baseline justify-between gap-2",
-                                    h4 { class: "text-[10.5px] font-medium text-zinc-400", "Видеобитрейт" }
+                                    div { class: "flex items-center gap-2",
+                                        h4 { class: "text-[10.5px] font-medium text-zinc-400", "Видеобитрейт" }
+                                        button {
+                                            r#type: "button",
+                                            class: if automatic_bitrate { "rounded bg-blue-500/20 px-1.5 text-[10px] text-blue-200" } else { "rounded bg-white/5 px-1.5 text-[10px] text-zinc-400" },
+                                            "aria-pressed": if automatic_bitrate { "true" } else { "false" },
+                                            onclick: move |_| on_automatic_bitrate.call(()),
+                                            "Авто"
+                                        }
+                                    }
                                     p { class: if bitrate_upsell { "text-[12px] font-semibold tabular-nums text-amber-200" } else { "text-[12px] font-semibold tabular-nums text-white" },
                                         "{bitrate_label}"
                                         span { class: "ml-1 text-[10px] font-medium text-zinc-500", "Мбит/с" }
@@ -181,10 +195,10 @@ pub(super) fn QualityPanel(
                                 }
                                 BitrateSlider {
                                     value: bitrate_value,
-                                    limit: BITRATE_MAX_FREE,
+                                    limit: max_bitrate_mbps,
                                     on_change: move |value: f64| {
                                         on_bitrate_change.call((value * 1_000_000.0).round() as u32);
-                                        if value <= BITRATE_MAX_FREE {
+                                        if value <= max_bitrate_mbps {
                                             upsell.set(None);
                                         }
                                     },
@@ -197,7 +211,7 @@ pub(super) fn QualityPanel(
                                             path { stroke_linecap: "round", d: "M8 11V8a4 4 0 0 1 8 0v3" }
                                         }
                                         p { class: "min-w-0 flex-1 truncate text-[10.5px] text-amber-200/90",
-                                            "Выше {format_bitrate(BITRATE_MAX_FREE)} Мбит/с — по подписке."
+                                            "Выше {format_bitrate(max_bitrate_mbps)} Мбит/с — по подписке."
                                         }
                                         button {
                                             r#type: "button",

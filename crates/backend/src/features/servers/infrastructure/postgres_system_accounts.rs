@@ -8,6 +8,7 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::features::auth::infrastructure::system_account;
+use crate::features::server_subscriptions::domain::DEFAULT_SERVER_AUDIO_BITRATE_BPS;
 use crate::features::servers::domain::{Server, ServerAccess, ServerSystemAccount};
 use crate::features::servers::infrastructure::entities::{server_members, servers};
 
@@ -24,7 +25,7 @@ pub(super) async fn insert_server(
         owner_user_id: Set(*owner_user_id),
         name: Set(name),
         avatar_image_id: Set(None),
-        audio_bitrate_bps: Set(cheenhub_contracts::media::VOICE_AUDIO_BITRATE_BPS as i32),
+        audio_bitrate_bps: Set(DEFAULT_SERVER_AUDIO_BITRATE_BPS as i32),
         created_at: Set(now),
         updated_at: Set(now),
     }

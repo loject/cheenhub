@@ -2125,6 +2125,10 @@ html,
   order: 3;
 }
 
+.col-span-full {
+  grid-column: 1 / -1;
+}
+
 .m-80 {
   margin: 20rem;
 }
@@ -2299,6 +2303,10 @@ html,
 
 .mt-px {
   margin-top: 1px;
+}
+
+.ml-3 {
+  margin-left: 0.75rem;
 }
 
 .line-clamp-2 {
@@ -4581,6 +4589,10 @@ html,
   background-color: rgb(39 39 42 / var(--tw-bg-opacity, 1));
 }
 
+.bg-zinc-800\/50 {
+  background-color: rgb(39 39 42 / 0.5);
+}
+
 .bg-zinc-800\/60 {
   background-color: rgb(39 39 42 / 0.6);
 }
@@ -4701,10 +4713,6 @@ html,
 
 .bg-zinc-950\/95 {
   background-color: rgb(9 9 11 / 0.95);
-}
-
-.bg-zinc-800\/50 {
-  background-color: rgb(39 39 42 / 0.5);
 }
 
 .bg-\[radial-gradient\(circle_at_center\2c rgba\(255\2c 255\2c 255\2c \.055\)\2c transparent_38\%\)\] {

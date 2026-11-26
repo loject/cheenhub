@@ -2,12 +2,18 @@
 
 use axum::{Router, http::StatusCode, routing::get};
 
-use crate::features::{auth, host_settings, images, push_notifications, servers, social};
+use crate::features::{
+    auth, host_settings, images, push_notifications, server_subscriptions, servers, social,
+};
 use crate::realtime;
 use crate::state::AppState;
 
 /// Собирает роутер REST API.
-pub(crate) fn router() -> Router<AppState> {
+///
+/// Временные маршруты подписок сервера регистрируются только при явном
+/// включении флага конфигурации, поэтому при выключенном флаге они не
+/// попадают в роутер даже при прямом запросе.
+pub(crate) fn router(enable_temporary_subscriptions_api: bool) -> Router<AppState> {
     Router::new()
         .nest("/auth", auth::routes())
         .nest("/images", images::routes())
@@ -19,6 +25,10 @@ pub(crate) fn router() -> Router<AppState> {
         .nest("/direct-messages", social::dm_routes())
         .route("/realtime/ws", get(realtime::websocket::upgrade))
         .nest("/servers", servers::routes())
+        .nest(
+            "/servers",
+            server_subscriptions::routes(enable_temporary_subscriptions_api),
+        )
         .fallback(not_found)
 }
 

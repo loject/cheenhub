@@ -1,7 +1,7 @@
 //! Voice chat presence application flows.
 
 use cheenhub_contracts::realtime::{
-    DirectMessageVoiceRoomsSnapshot, JoinDirectMessageVoiceRoom, JoinVoiceRoom, KickVoiceMember,
+    DirectMessageVoiceRoomsSnapshot, JoinDirectMessageVoiceRoom, KickVoiceMember,
     LeaveDirectMessageVoiceRoom, LeaveVoiceRoom, ListDirectMessageVoiceRooms, ListServerVoiceRooms,
     RealtimeKind, RealtimeModule, ServerAudioBitrate, ServerVoiceRoomsSnapshot, VoiceChatKind,
     VoiceRoomSnapshot,
@@ -20,6 +20,7 @@ mod call_history;
 mod direct_call_push;
 mod direct_calls;
 mod fanout;
+mod join_room;
 mod microphone;
 mod network_quality;
 mod output;
@@ -39,6 +40,7 @@ use fanout::{
     direct_message_voice_target, fanout_removed_rooms, fanout_snapshot, participant_summary,
     room_snapshot, server_voice_target,
 };
+pub(crate) use join_room::join_room;
 pub(crate) use microphone::set_microphone_state;
 pub(crate) use network_quality::publish_network_quality;
 #[cfg(test)]
@@ -46,7 +48,7 @@ use network_quality::{
     authorize_network_quality_publication_at, prepare_network_quality_broadcast,
 };
 pub(crate) use output::set_output_state;
-pub(crate) use presence::{disconnect_realtime_stream, remove_deleted_server};
+pub(crate) use presence::{disconnect_realtime_stream, remove_deleted_room, remove_deleted_server};
 pub(crate) use privacy::terminate_contact_for_block;
 pub(crate) use room_invites::{
     cancel_voice_room_invite, list_voice_room_invite_candidates, list_voice_room_invites,
@@ -54,66 +56,6 @@ pub(crate) use room_invites::{
 };
 pub(crate) use uplink::{bind_microphone_uplink, issue_microphone_uplink_grant};
 pub(crate) use video::stop_video_stream;
-
-/// Входит в одну комнату с поддержкой голоса и возвращает текущий снимок участников.
-pub(crate) async fn join_room(
-    state: &AppState,
-    realtime_stream_id: Uuid,
-    session_id: Uuid,
-    user: &AuthUser,
-    user_id: &Uuid,
-    request: JoinVoiceRoom,
-) -> Result<VoiceRoomSnapshot, VoiceChatApplicationError> {
-    let server_id = parse_id(&request.server_id, "Сервер не найден.")?;
-    let room_id = parse_id(&request.room_id, "Комната не найдена.")?;
-    ensure_room_voice_available(state, user_id, &server_id, &room_id).await?;
-    let server = state
-        .server_store
-        .find_server(&server_id)
-        .await
-        .map_err(VoiceChatApplicationError::Internal)?
-        .ok_or_else(|| VoiceChatApplicationError::NotFound("Сервер не найден.".to_owned()))?;
-    let target = server_voice_target(server_id, room_id);
-    let auth_session_id = presence::authorize_join_transport(state, &session_id, user_id)?;
-    let incoming = VoicePresence {
-        microphone_enabled: request.microphone_enabled,
-        output_muted: false,
-        realtime_stream_id,
-        session_id,
-        auth_session_id,
-        device_kind: request.device_kind,
-        voice_protocol_version: request.voice_protocol_version,
-        target_kind: target.kind,
-        server_id,
-        room_id,
-        user_id: *user_id,
-        nickname: user.nickname.clone(),
-        avatar_url: user.avatar_url.clone(),
-        joined_at: Utc::now(),
-    };
-    let removed = state
-        .voice_presence_store
-        .try_join(
-            incoming.clone(),
-            request.voice_protocol_version >= 5 && request.confirm_disconnect_other_devices,
-        )
-        .await
-        .map_err(|conflict| voice_join_conflict_error(conflict, request.voice_protocol_version))?;
-    presence::fanout_join_evictions(state, &removed, &incoming).await;
-
-    // Удаление могло завершиться после проверки доступа, но до записи presence.
-    let available = state
-        .server_store
-        .find_server(&server_id)
-        .await
-        .map(|server| server.is_some());
-    presence::finish_server_join(state, realtime_stream_id, target, removed, available).await?;
-    let mut snapshot = room_snapshot(state, target).await;
-    fanout_snapshot(state, target).await;
-    snapshot.audio_bitrate_bps = Some(server.audio_bitrate_bps);
-
-    Ok(snapshot)
-}
 
 /// Покидает одну комнату с поддержкой голоса и возвращает текущий снимок участников.
 pub(crate) async fn leave_room(
@@ -156,6 +98,8 @@ pub(crate) async fn join_direct_message_room(
     let target = direct_message_voice_target(access.conversation_id);
     let auth_session_id = presence::authorize_join_transport(state, &session_id, user_id)?;
     let incoming = VoicePresence {
+        video_limits: None,
+        microphone_budget: Default::default(),
         microphone_enabled: request.microphone_enabled,
         output_muted: false,
         realtime_stream_id,
@@ -300,6 +244,8 @@ pub(crate) async fn list_server_voice_rooms(
             participants: participants.iter().map(participant_summary).collect(),
             self_session_id: None,
             audio_bitrate_bps: None,
+            quality_revision: None,
+            limits: None,
         })
         .collect::<Vec<_>>();
 
@@ -459,6 +405,8 @@ pub(crate) async fn broadcast_server_audio_bitrate(
     state: &AppState,
     server_id: &Uuid,
     audio_bitrate_bps: u32,
+    limits: Option<cheenhub_contracts::ServerLimits>,
+    quality_revision: u64,
 ) {
     let stream_ids = crate::features::servers::realtime::server_recipients(
         state,
@@ -487,6 +435,8 @@ pub(crate) async fn broadcast_server_audio_bitrate(
             ServerAudioBitrate {
                 server_id: server_id.to_string(),
                 audio_bitrate_bps,
+                limits,
+                quality_revision: Some(quality_revision),
             },
         )
         .await;

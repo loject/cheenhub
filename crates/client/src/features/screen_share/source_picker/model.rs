@@ -1,6 +1,6 @@
 //! Чистая модель выбора источника демонстрации экрана.
 
-use cheenhub_contracts::video_presets::SCREEN_SHARE_BITRATE_LIMIT;
+use crate::features::limits::DEFAULT_SCREEN_SHARE_BITRATE_BPS;
 
 /// Экран, доступный для демонстрации.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,8 +130,10 @@ pub(crate) struct ScreenShareSelection {
     pub(crate) resolution: ScreenShareResolution,
     /// Выбранная частота кадров.
     pub(crate) frame_rate: ScreenShareFrameRate,
-    /// Целевой битрейт кодировщика в битах в секунду.
+    /// Запрошенный вручную битрейт кодировщика в битах в секунду.
     pub(crate) bitrate_bps: u32,
+    /// Автоматический режим следует текущему пределу тарифа.
+    pub(crate) automatic_bitrate: bool,
 }
 
 impl ScreenShareSelection {
@@ -141,7 +143,8 @@ impl ScreenShareSelection {
             source_id: None,
             resolution: ScreenShareResolution::default(),
             frame_rate: ScreenShareFrameRate::default(),
-            bitrate_bps: SCREEN_SHARE_BITRATE_LIMIT.max_bitrate_bps,
+            bitrate_bps: DEFAULT_SCREEN_SHARE_BITRATE_BPS,
+            automatic_bitrate: true,
         }
     }
 
@@ -156,8 +159,18 @@ impl ScreenShareSelection {
             source_id: Some(source.id.clone()),
             resolution: ScreenShareResolution::default(),
             frame_rate: ScreenShareFrameRate::default(),
-            bitrate_bps: SCREEN_SHARE_BITRATE_LIMIT.max_bitrate_bps,
+            bitrate_bps: DEFAULT_SCREEN_SHARE_BITRATE_BPS,
+            automatic_bitrate: true,
         })
+    }
+
+    /// Возвращает действующий битрейт с учётом режима и текущего потолка тарифа.
+    pub(crate) fn effective_bitrate_bps(&self, limit: u32) -> u32 {
+        if self.automatic_bitrate {
+            limit
+        } else {
+            self.bitrate_bps.min(limit)
+        }
     }
 
     /// Сохраняет допустимый выбор либо переносит качество на новый экран по умолчанию.
@@ -180,10 +193,9 @@ impl ScreenShareSelection {
         Self::default_for(sources).map(|mut selection| {
             selection.resolution = resolution;
             selection.frame_rate = frame_rate;
-            selection.bitrate_bps = current
-                .map_or(SCREEN_SHARE_BITRATE_LIMIT.max_bitrate_bps, |value| {
-                    value.bitrate_bps
-                });
+            selection.bitrate_bps =
+                current.map_or(DEFAULT_SCREEN_SHARE_BITRATE_BPS, |value| value.bitrate_bps);
+            selection.automatic_bitrate = current.is_none_or(|value| value.automatic_bitrate);
             selection
         })
     }

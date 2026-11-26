@@ -27,6 +27,7 @@ impl VoiceConnectionHandle {
 
     /// Сбрасывает разрешение отправки медиа после выхода или обрыва транспорта.
     pub(crate) fn clear_media_session(&self) {
+        self.screen_share.cancel_picker();
         self.pending_eviction.borrow_mut().take();
         let mut media_session = self.media_session;
         media_session.set(None);

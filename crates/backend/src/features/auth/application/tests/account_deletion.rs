@@ -36,6 +36,66 @@ fn credentials(email: &str) -> LoginRequest {
 }
 
 #[tokio::test]
+async fn expired_account_deletion_ends_active_server_subscriptions() {
+    let (state, _) = state_with_mailer();
+    let user = registered_user(&state, "deleted_subscriber", "subscriber@example.com").await;
+    let owner = registered_user(&state, "subscription_owner", "owner-subs@example.com").await;
+    let user_id = Uuid::parse_str(&user.user.id).unwrap();
+    let owner_id = Uuid::parse_str(&owner.user.id).unwrap();
+    let server = state
+        .server_store
+        .insert_server(&owner_id, "Subscriptions".to_owned())
+        .await
+        .unwrap();
+    state
+        .subscription_store
+        .create_active(server.id, user_id, 1_000, "RUB".into())
+        .await
+        .unwrap();
+    let now = Utc::now();
+    state
+        .auth_store
+        .begin_account_deletion(
+            &user_id,
+            "expired".to_owned(),
+            now - Duration::days(31),
+            now,
+        )
+        .await
+        .unwrap();
+
+    let before_expiry = super::super::account_deletion::finalize_pending_accounts(
+        &state,
+        now - Duration::milliseconds(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(before_expiry, 0);
+    assert_eq!(
+        state
+            .subscription_store
+            .count_active_subscriptions(&server.id)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let finalized = super::super::account_deletion::finalize_pending_accounts(&state, now)
+        .await
+        .unwrap();
+
+    assert_eq!(finalized, 1);
+    assert_eq!(
+        state
+            .subscription_store
+            .count_active_subscriptions(&server.id)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn deletion_emails_deadline_revokes_access_and_restores_only_explicitly() {
     let (state, mailer) = state_with_mailer();
     let auth = registered_user(&state, "delete_restore", "restore@example.com").await;
@@ -264,4 +324,59 @@ async fn passwordless_account_can_restore_without_creating_a_password() {
             .is_ok()
     );
     assert!(me(&state, &auth.access_token).await.is_err());
+}
+
+#[tokio::test]
+async fn pending_cleanup_disables_restore_and_retries_after_interruption() {
+    use super::super::account_deletion::finalize_pending_accounts;
+
+    let (state, _) = state_with_mailer();
+    let user = registered_user(&state, "pending_cleanup", "cleanup@example.com").await;
+    let user_id = Uuid::parse_str(&user.user.id).unwrap();
+    let server = state
+        .server_store
+        .insert_server(&user_id, "Cleanup".into())
+        .await
+        .unwrap();
+    state
+        .subscription_store
+        .create_active(server.id, user_id, 1_000, "RUB".into())
+        .await
+        .unwrap();
+    let now = Utc::now();
+    let deadline = now + Duration::days(30);
+    state
+        .auth_store
+        .begin_account_deletion(&user_id, "restore".into(), now, deadline)
+        .await
+        .unwrap();
+    let quality = state.server_quality_changes.lock(server.id).await;
+
+    {
+        let cleanup = finalize_pending_accounts(&state, deadline);
+        tokio::pin!(cleanup);
+        assert!(futures_util::poll!(&mut cleanup).is_pending());
+    }
+    assert!(
+        !state
+            .auth_store
+            .restore_account("restore", now)
+            .await
+            .unwrap(),
+        "после начала окончательной отмены ссылка больше не должна восстанавливать аккаунт"
+    );
+    drop(quality);
+
+    assert_eq!(
+        finalize_pending_accounts(&state, deadline).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        state
+            .subscription_store
+            .count_active_subscriptions(&server.id)
+            .await
+            .unwrap(),
+        0
+    );
 }

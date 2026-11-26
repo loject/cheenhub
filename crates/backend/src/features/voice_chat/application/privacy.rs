@@ -93,6 +93,8 @@ async fn notify_block_eviction(
                     participants: Vec::new(),
                     self_session_id: None,
                     audio_bitrate_bps: None,
+                    quality_revision: None,
+                    limits: None,
                 },
             )
             .await;

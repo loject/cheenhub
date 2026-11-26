@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use cheenhub_contracts::ServerLimits;
 use dioxus::core::{Runtime, ScopeId};
 use dioxus::prelude::*;
 
@@ -37,9 +38,59 @@ pub(crate) struct ScreenShareHandle {
     pub(super) picker_open: Signal<bool>,
     pub(super) last_selection: Signal<Option<ScreenShareSelection>>,
     pub(super) pending_on_frame: Rc<RefCell<Option<ScreenShareFrameCallback>>>,
+    /// Серверные лимиты качества; `None` — DM-fallback настройки.
+    pub(super) limits: Signal<Option<ServerLimits>>,
+    /// Ручной битрейт активного захвата; None означает автоматический режим.
+    pub(super) requested_bitrate: Signal<Option<u32>>,
 }
 
 impl ScreenShareHandle {
+    /// Возвращает актуальные лимиты качества; `None` — DM-fallback настройки.
+    pub(crate) fn limits(&self) -> Option<ServerLimits> {
+        *self.limits.peek()
+    }
+
+    /// Применяет серверные лимиты к активной сессии и будущим запускам.
+    pub(crate) fn set_limits(&self, limits: Option<ServerLimits>) {
+        let mut stored = self.limits;
+        if *stored.peek() == limits {
+            return;
+        }
+        stored.set(limits);
+        let active_session = self.session.peek().clone();
+        if let Some(session) = active_session {
+            let bitrate = effective_bitrate(*self.requested_bitrate.peek(), limits);
+            if let Err(error) = session.set_bitrate_bps(bitrate) {
+                warn!(%error, bitrate, "failed to update live screen share bitrate");
+                self.fail_bitrate_update(session);
+            }
+        }
+        debug!(
+            screen_share_bitrate_max_bps = limits.map(|limits| limits.screen_share_bitrate_max_bps),
+            "updated screen share quality limits"
+        );
+    }
+
+    fn fail_bitrate_update(&self, active_session: Rc<dyn ScreenShareSession>) {
+        let mut generation = self.generation;
+        next_generation(&mut generation);
+        let mut session = self.session;
+        session.set(None);
+        let mut audio_state = self.audio_state;
+        audio_state.set(super::backend::ScreenShareAudioState::Off);
+        let mut status = self.status;
+        let message = "Не удалось изменить качество демонстрации. Запусти её повторно.";
+        status.set(ScreenShareStatus::Error(message.to_owned()));
+        self.toast.warning(message.to_owned());
+        Runtime::current().in_scope(self.provider_scope, || {
+            spawn(async move {
+                if let Err(error) = active_session.stop().await {
+                    warn!(%error, "failed to stop screen sharing after bitrate update failure");
+                }
+            });
+        });
+    }
+
     /// Возвращает UUID реально активного системного звука демонстрации.
     pub(crate) fn audio_track_id(&self) -> Option<uuid::Uuid> {
         match (self.audio_state)() {
@@ -61,42 +112,69 @@ impl ScreenShareHandle {
     }
     /// Запускает демонстрацию экрана с конфигурацией по умолчанию.
     pub(crate) fn start(&self, on_frame: ScreenShareFrameCallback) {
+        let mut config = ScreenShareConfig::default().with_limits(self.limits());
+        // Автоматический битрейт по умолчанию — это и есть предельная граница уровня.
+        config.automatic_bitrate_bps = config.max_bitrate_bps;
         self.start_request(
             ScreenShareStartRequest {
-                config: ScreenShareConfig::default(),
+                config,
                 source: ScreenShareCaptureSource::PlatformDefault { target: None },
             },
             on_frame,
+            None,
         );
     }
 
     /// Запускает демонстрацию экрана после подтверждённого выбора источника.
-    pub(super) fn start_selected(&self, selection: &ScreenShareSelection) {
+    pub(super) fn start_selected(&self, mut selection: ScreenShareSelection) {
+        let mut picker_open = self.picker_open;
+        picker_open.set(false);
         let Some(on_frame) = self.pending_on_frame.borrow_mut().take() else {
             warn!("screen share picker confirmed without a pending frame callback");
-            let mut picker_open = self.picker_open;
-            picker_open.set(false);
             return;
         };
 
+        let requested_bitrate = (!selection.automatic_bitrate).then_some(selection.bitrate_bps);
+        let mut last_selection = self.last_selection;
+        last_selection.set(Some(selection.clone()));
+        let mut config = ScreenShareConfig::default().with_limits(self.limits());
+        let effective = selection.effective_bitrate_bps(config.max_bitrate_bps);
+        if requested_bitrate.is_some_and(|requested| requested > effective) {
+            debug!(
+                selected_bitrate_bps = selection.bitrate_bps,
+                max_bitrate_bps = config.max_bitrate_bps,
+                "limited screen share selection to current quality"
+            );
+        }
+        selection.bitrate_bps = effective;
+        config.automatic_bitrate_bps = effective;
+        let source = capture_source_from_selection(&selection);
         self.start_request(
-            ScreenShareStartRequest {
-                config: ScreenShareConfig {
-                    automatic_bitrate_bps: selection.bitrate_bps,
-                    ..ScreenShareConfig::default()
-                },
-                source: capture_source_from_selection(selection),
-            },
+            ScreenShareStartRequest { config, source },
             on_frame,
+            requested_bitrate,
         );
     }
 
-    /// Очищает callback, ожидающий подтверждения выбора источника.
-    pub(super) fn clear_pending_on_frame(&self) {
+    /// Закрывает выбор источника и сбрасывает ожидающее подтверждение.
+    ///
+    /// Вызов не затрагивает текущий захват. Позднее подтверждение закрытого окна
+    /// не запускает новую сессию.
+    pub(crate) fn cancel_picker(&self) {
         self.pending_on_frame.borrow_mut().take();
+        let mut picker_open = self.picker_open;
+        if *picker_open.peek() {
+            picker_open.set(false);
+            debug!("cancelled pending screen share source selection");
+        }
     }
 
-    fn start_request(&self, request: ScreenShareStartRequest, on_frame: ScreenShareFrameCallback) {
+    fn start_request(
+        &self,
+        request: ScreenShareStartRequest,
+        on_frame: ScreenShareFrameCallback,
+        requested_bitrate: Option<u32>,
+    ) {
         if matches!(
             self.status(),
             ScreenShareStatus::Starting | ScreenShareStatus::Live
@@ -104,6 +182,11 @@ impl ScreenShareHandle {
             return;
         }
 
+        let mut requested = self.requested_bitrate;
+        requested.set(requested_bitrate);
+        let limits = self.limits;
+        let start_limits = *limits.peek();
+        let handle = self.clone();
         let backend = self.backend.clone();
         let mut session = self.session;
         let mut status = self.status;
@@ -156,6 +239,15 @@ impl ScreenShareHandle {
                             return;
                         }
                         pending_start.set(None);
+                        let current_limits = *limits.peek();
+                        if current_limits != start_limits {
+                            let bitrate = effective_bitrate(requested_bitrate, current_limits);
+                            if let Err(error) = next_session.set_bitrate_bps(bitrate) {
+                                warn!(%error, bitrate, "failed to apply screen share bitrate after startup");
+                                handle.fail_bitrate_update(next_session);
+                                return;
+                            }
+                        }
                         session.set(Some(next_session));
                         status.set(ScreenShareStatus::Live);
                         info!("screen sharing capture started");
@@ -198,6 +290,7 @@ impl ScreenShareHandle {
 
     /// Stops the active screen sharing session.
     pub(crate) fn stop(&self) {
+        self.cancel_picker();
         if self.status() == ScreenShareStatus::Starting
             && let Some(control) = self.start_control.peek().clone()
         {
@@ -290,4 +383,11 @@ async fn stop_unobserved_session(
     {
         warn!(%error, "failed to stop screen sharing capture after its provider disappeared");
     }
+}
+
+fn effective_bitrate(requested: Option<u32>, limits: Option<ServerLimits>) -> u32 {
+    let max = ScreenShareConfig::default()
+        .with_limits(limits)
+        .max_bitrate_bps;
+    requested.unwrap_or(max).min(max)
 }

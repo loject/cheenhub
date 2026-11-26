@@ -200,7 +200,8 @@ impl BrowserVideoEncoderHandle {
             width = config.width,
             height = config.height,
             frame_rate = config.frame_rate,
-            "browser video encoder reconfigured after capture dimensions changed"
+            bitrate_bps = config.bitrate_bps,
+            "browser video encoder reconfigured"
         );
         Ok(())
     }

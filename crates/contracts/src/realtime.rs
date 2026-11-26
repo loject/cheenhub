@@ -21,7 +21,7 @@ pub use server::{
     ServerInviteList, ServerInviteMemberKicked, ServerInviteRevoked, ServerKind, ServerMemberEntry,
     ServerMemberKicked, ServerMemberList, ServerMemberRoleAssigned, ServerMemberRoleRevoked,
     ServerRoleDraft, ServerRoleEntry, ServerRoleKind, ServerRoleList, ServerRolePermission,
-    ServerRoleSummary, ServerRolesSaved,
+    ServerRoleSummary, ServerRolesSaved, ServerTierChanged, ServerTierWatch,
 };
 pub use social::{
     ConversationReadCheckpoint, DirectMessageConversationOpened, DirectMessageConversations,

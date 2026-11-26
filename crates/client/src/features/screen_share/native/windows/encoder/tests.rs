@@ -94,3 +94,32 @@ fn encoder_rejects_delta_as_first_packet() {
 
     assert!(encoder.wrap_packets(vec![packet]).is_err());
 }
+
+#[test]
+fn bitrate_replacement_preserves_sequence_and_starts_with_keyframe() {
+    let mut encoder = WindowsVp9Encoder::new(128, 128, 300_000, 15).unwrap();
+    let frame = I420Frame {
+        bytes: vec![128; 128 * 128 * 3 / 2],
+    };
+    let mut before = Vec::new();
+    for index in 0..16 {
+        before.extend(encoder.encode(&frame, index * 66_667).unwrap());
+    }
+    let last = before.last().expect("старый encoder выдал кадры");
+    let mut switched = None;
+    for index in 16..80 {
+        if let Some(packets) = encoder
+            .replace_bitrate(&frame, index * 66_667, 150_000, 15)
+            .unwrap()
+        {
+            switched = Some(packets);
+            break;
+        }
+    }
+    let after = switched.expect("новый encoder должен выдать ключевой кадр");
+    let first = after.first().unwrap();
+    assert!(first.key_frame);
+    assert_eq!(first.sequence, last.sequence + 1);
+    assert!(first.timestamp_us > last.timestamp_us);
+    assert_eq!((first.width, first.height), (last.width, last.height));
+}

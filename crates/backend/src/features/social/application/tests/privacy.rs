@@ -458,6 +458,8 @@ async fn blocking_terminates_pending_calls_invites_and_direct_voice_presence() {
         .state
         .voice_presence_store
         .join(VoicePresence {
+            video_limits: None,
+            microphone_budget: Default::default(),
             microphone_enabled: true,
             output_muted: false,
             realtime_stream_id: Uuid::new_v4(),
