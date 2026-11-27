@@ -358,43 +358,53 @@ async function connectWebTransport(config, wasm) {
     options.serverCertificateHashes = [{ algorithm: "sha-256", value: hexToBytes(config.realtimeCertSha256) }];
   }
   const session = new WebTransport(config.realtimeUrl, options);
-  await session.ready;
-  const control = await session.createBidirectionalStream();
-  const writer = control.writable.getWriter();
-  const frameReader = createFrameReader(control.readable.getReader());
-  await writer.write(wasm.microphone_worker_authenticate_webtransport_frame(config.accessToken));
-  verifyEnvelope(await frameReader.readFrame(), "control", "authenticated");
-  await writer.write(wasm.microphone_worker_bind_uplink_webtransport_frame(config.uplinkGrant));
-  verifyEnvelope(await frameReader.readFrame(), "voice_chat", "microphone_uplink_bound");
-  const datagramWriter = session.datagrams.writable.getWriter();
-  return {
-    kind: TRANSPORT_WEBTRANSPORT,
-    canSend: () => (datagramWriter.desiredSize ?? 1) > 0,
-    send: (bytes) => datagramWriter.write(bytes),
-    close: async () => {
-      try { await datagramWriter.close(); } catch (_) {}
-      try { await writer.close(); } catch (_) {}
-      session.close();
-    },
-  };
+  try {
+    await session.ready;
+    const control = await session.createBidirectionalStream();
+    const controlWriter = control.writable.getWriter();
+    const controlReader = createFrameReader(control.readable.getReader());
+    await controlWriter.write(wasm.microphone_worker_authenticate_webtransport_frame(config.accessToken));
+    verifyEnvelope(await controlReader.readFrame(), "control", "authenticated");
+    // Сервер закрепляет первый поток за Control; привязка uplink требует отдельного потока VoiceChat.
+    const voice = await session.createBidirectionalStream();
+    const voiceWriter = voice.writable.getWriter();
+    const voiceReader = createFrameReader(voice.readable.getReader());
+    await voiceWriter.write(wasm.microphone_worker_bind_uplink_webtransport_frame(config.uplinkGrant));
+    verifyEnvelope(await voiceReader.readFrame(), "voice_chat", "microphone_uplink_bound");
+    const datagramWriter = session.datagrams.writable.getWriter();
+    return {
+      kind: TRANSPORT_WEBTRANSPORT,
+      canSend: () => (datagramWriter.desiredSize ?? 1) > 0,
+      send: (bytes) => datagramWriter.write(bytes),
+      close: async () => session.close(),
+    };
+  } catch (error) {
+    session.close();
+    throw error;
+  }
 }
 
 async function connectWebSocket(config, wasm) {
   const socket = new WebSocket(config.realtimeWebsocketUrl);
   socket.binaryType = "arraybuffer";
-  await waitForSocketOpen(socket);
-  const authenticationResponse = nextSocketMessage(socket);
-  socket.send(wasm.microphone_worker_authenticate_websocket_message(config.accessToken));
-  verifyEnvelope(await authenticationResponse, "control", "authenticated");
-  const bindResponse = nextSocketMessage(socket);
-  socket.send(wasm.microphone_worker_bind_uplink_websocket_message(config.uplinkGrant));
-  verifyEnvelope(await bindResponse, "voice_chat", "microphone_uplink_bound");
-  return {
-    kind: TRANSPORT_WEBSOCKET,
-    canSend: () => socket.readyState === WebSocket.OPEN && socket.bufferedAmount < MAX_WEBSOCKET_BUFFERED_BYTES,
-    send: async (bytes) => socket.send(bytes),
-    close: async () => socket.close(),
-  };
+  try {
+    await waitForSocketOpen(socket);
+    const authenticationResponse = nextSocketMessage(socket);
+    socket.send(wasm.microphone_worker_authenticate_websocket_message(config.accessToken));
+    verifyEnvelope(await authenticationResponse, "control", "authenticated");
+    const bindResponse = nextSocketMessage(socket);
+    socket.send(wasm.microphone_worker_bind_uplink_websocket_message(config.uplinkGrant));
+    verifyEnvelope(await bindResponse, "voice_chat", "microphone_uplink_bound");
+    return {
+      kind: TRANSPORT_WEBSOCKET,
+      canSend: () => socket.readyState === WebSocket.OPEN && socket.bufferedAmount < MAX_WEBSOCKET_BUFFERED_BYTES,
+      send: async (bytes) => socket.send(bytes),
+      close: async () => socket.close(),
+    };
+  } catch (error) {
+    socket.close();
+    throw error;
+  }
 }
 
 function createFrameReader(reader) {
@@ -425,11 +435,12 @@ function createFrameReader(reader) {
 }
 
 function verifyEnvelope(value, expectedModule, expectedKind) {
-  const envelope = value instanceof Uint8Array
-    ? JSON.parse(new TextDecoder().decode(value))
-    : JSON.parse(typeof value === "string" ? value : new TextDecoder().decode(value));
+  const envelope = JSON.parse(typeof value === "string" ? value : new TextDecoder().decode(value));
+  if (envelope.module === "control" && envelope.kind === "rejected") {
+    throw new Error(`realtime ${expectedModule}/${expectedKind} rejected: ${envelope.payload?.code ?? "unknown"}: ${envelope.payload?.message ?? "no reason provided"}`);
+  }
   if (envelope.module !== expectedModule || envelope.kind !== expectedKind) {
-    throw new Error(`unexpected realtime response ${String(envelope.module)}/${String(envelope.kind)}`);
+    throw new Error(`unexpected realtime response ${String(envelope.module)}/${String(envelope.kind)}; expected ${expectedModule}/${expectedKind}`);
   }
 }
 
