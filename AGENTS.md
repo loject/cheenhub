@@ -46,6 +46,18 @@
 - Keep Tailwind input files in `crates/client`; do not add root npm scripts, `package.json`, or a local `node_modules` styling pipeline.
 - Do not try to start `dx serve` by default; assume the Dioxus dev server is usually already running in the background unless the user explicitly asks to start or restart it.
 
+## Motion and Spatial Continuity
+
+- Purposeful motion and spatial continuity are mandatory design principles throughout the entire client, across all screens, components, and supported platforms. Treat missing transitions for meaningful visual state changes as UI defects, not optional polish.
+- Animate meaningful visual changes by default: appearance, disappearance, expansion, collapse, navigation, repositioning, reordering, resizing, selection, overlays, notifications, and transitions between loading, empty, error, and content states.
+- Every transition must communicate what changed, where an element came from, where it went, and how the previous and next states are related. Preserve object identity, spatial relationships, and the user's mental model instead of abruptly replacing unrelated visual states.
+- Animate both entrance and exit. When elements change size or position, surrounding content should move smoothly instead of jumping. Preserve the perceived connection between an interaction and its result.
+- Motion must be responsive, interruptible, and reversible. Repeated interactions must not queue stale animations, block input, or leave the interface in an inconsistent state. Direct manipulation must follow the user's input without artificial delay.
+- Keep motion purposeful, brief, and consistent. Prefer approximately 100–200 ms for small interactions and 200–350 ms for larger transitions, adjusting duration and easing to the distance, context, and perceived responsiveness.
+- Prefer CSS transitions and animations combined with Dioxus state. Preserve existing platform boundaries and browser API restrictions. Avoid unnecessary layout work, continuous decorative animations, and new dependencies introduced solely for motion.
+- Respect prefers-reduced-motion and accessibility requirements. Hidden or exiting elements must not remain unintended interaction targets. Allow immediate transitions when motion would harm accessibility, correctness, direct manipulation, or performance.
+- Apply these principles when implementing, modifying, or reviewing any UI. Explicitly report missing meaningful transitions and any necessary exceptions. Do not introduce unrelated application-wide rewrites without authorization.
+
 ## Client Realtime
 
 - Keep `crates/client/src/features/realtime` generic: connection setup, stream management, framing, generic request/send APIs, and generic inbound event subscription.
