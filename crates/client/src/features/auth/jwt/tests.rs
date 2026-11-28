@@ -59,3 +59,13 @@ fn rejects_malformed_public_key_material() {
         Err(JwtVerifyError::VerificationKeyUnavailable)
     );
 }
+
+#[test]
+fn valid_token_for_another_account_is_rejected() {
+    let (key, token) = key_and_token();
+    assert_eq!(verify_for_user(&token, &key, "user"), Ok(()));
+    assert_eq!(
+        verify_for_user(&token, &key, "another-user"),
+        Err(JwtVerifyError::InvalidToken)
+    );
+}

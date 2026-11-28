@@ -10,6 +10,7 @@ mod in_memory_rooms;
 mod in_memory_system_accounts;
 mod postgres;
 mod postgres_conversions;
+mod postgres_deletion;
 mod postgres_invites;
 mod postgres_members;
 mod postgres_roles;
@@ -45,12 +46,25 @@ pub(crate) enum AcceptInviteOutcome {
     Revoked,
     /// Лимит использований приглашения исчерпан.
     Exhausted,
+    /// Действует временное исключение до указанного момента.
+    Excluded(chrono::DateTime<Utc>),
 }
 
 /// Граница хранилища серверов.
 #[async_trait]
 pub(crate) trait ServerStore: Send + Sync {
-    /// Атомарно вставляет сервер и системный аккаунт с совпадающим UUID.
+    /// Атомарно создаёт сервер, системный аккаунт, членство владельца и начальную комнату.
+    ///
+    /// Начальная комната поддерживает текст и голос, участники могут в ней писать.
+    async fn create_server(
+        &self,
+        owner_user_id: &Uuid,
+        name: String,
+        initial_room_name: String,
+    ) -> anyhow::Result<Server>;
+
+    /// Вставляет сервер и его системный аккаунт для тестов с собственными комнатами и членством.
+    #[cfg(test)]
     async fn insert_server(&self, owner_user_id: &Uuid, name: String) -> anyhow::Result<Server>;
 
     /// Считает все серверы хоста без ограничения по владельцу.
@@ -114,13 +128,13 @@ pub(crate) trait ServerStore: Send + Sync {
     /// Удаляет сервер вместе со всеми связанными данными, если он принадлежит пользователю.
     ///
     /// Проверка владельца выполняется внутри запроса, поэтому удалить чужой сервер
-    /// невозможно даже при подделке идентификатора. Возвращает `true`, если сервер
-    /// действительно был удалён, и `false`, если сервера с таким владельцем нет.
+    /// невозможно даже при подделке идентификатора. Возвращает UUID владельца и активных
+    /// участников на момент удаления, либо None, если сервера с таким владельцем нет.
     async fn delete_owned_server(
         &self,
         server_id: &Uuid,
         owner_user_id: &Uuid,
-    ) -> anyhow::Result<bool>;
+    ) -> anyhow::Result<Option<Vec<Uuid>>>;
 
     /// Вставляет новое приглашение сервера.
     async fn insert_server_invite(
@@ -173,7 +187,8 @@ pub(crate) trait ServerStore: Send + Sync {
     /// Находит сервер по идентификатору.
     async fn find_server(&self, server_id: &Uuid) -> anyhow::Result<Option<Server>>;
 
-    /// Вставляет новую активную строку участника сервера.
+    /// Вставляет новую активную строку участника сервера для тестов.
+    #[cfg(test)]
     async fn insert_server_member(
         &self,
         server_id: &Uuid,
@@ -196,14 +211,15 @@ pub(crate) trait ServerStore: Send + Sync {
     /// Помечает активное участие в сервере как завершенное.
     async fn leave_server(&self, server_id: &Uuid, user_id: &Uuid) -> anyhow::Result<()>;
 
-    /// Вставляет временное исключение участника сервера.
-    async fn insert_server_member_exclusion(
+    /// Атомарно завершает активное членство и устанавливает временное исключение.
+    /// Возвращает false, если активное членство уже отсутствует.
+    async fn exclude_server_member(
         &self,
         server_id: &Uuid,
         user_id: &Uuid,
         initiator_user_id: &Uuid,
         expires_at: chrono::DateTime<Utc>,
-    ) -> anyhow::Result<ServerMemberExclusion>;
+    ) -> anyhow::Result<bool>;
 
     /// Находит активное исключение участника сервера.
     async fn find_active_server_member_exclusion(

@@ -1821,6 +1821,11 @@ html,
   bottom: 0.25rem;
 }
 
+.inset-y-0 {
+  top: 0px;
+  bottom: 0px;
+}
+
 .-bottom-0\.5 {
   bottom: -0.125rem;
 }
@@ -1937,8 +1942,16 @@ html,
   left: 22px;
 }
 
+.left-\[76px\] {
+  left: 76px;
+}
+
 .left-\[calc\(100\%\+12px\)\] {
   left: calc(100% + 12px);
+}
+
+.left-full {
+  left: 100%;
 }
 
 .right-0 {
@@ -1983,6 +1996,10 @@ html,
 
 .top-1\/2 {
   top: 50%;
+}
+
+.top-1\/4 {
+  top: 25%;
 }
 
 .top-16 {
@@ -2057,6 +2074,10 @@ html,
   z-index: 100;
 }
 
+.z-\[1050\] {
+  z-index: 1050;
+}
+
 .z-\[10\] {
   z-index: 10;
 }
@@ -2113,6 +2134,10 @@ html,
   z-index: 99;
 }
 
+.z-\[1200\] {
+  z-index: 1200;
+}
+
 .order-1 {
   order: 1;
 }
@@ -2127,6 +2152,14 @@ html,
 
 .col-span-full {
   grid-column: 1 / -1;
+}
+
+.col-start-1 {
+  grid-column-start: 1;
+}
+
+.row-start-1 {
+  grid-row-start: 1;
 }
 
 .m-80 {
@@ -2241,6 +2274,10 @@ html,
   margin-left: 0.625rem;
 }
 
+.ml-3 {
+  margin-left: 0.75rem;
+}
+
 .ml-4 {
   margin-left: 1rem;
 }
@@ -2303,10 +2340,6 @@ html,
 
 .mt-px {
   margin-top: 1px;
-}
-
-.ml-3 {
-  margin-left: 0.75rem;
 }
 
 .line-clamp-2 {
@@ -2416,6 +2449,11 @@ html,
   height: 3px;
 }
 
+.size-full {
+  width: 100%;
+  height: 100%;
+}
+
 .h-0 {
   height: 0px;
 }
@@ -2430,6 +2468,14 @@ html,
 
 .h-1\.5 {
   height: 0.375rem;
+}
+
+.h-1\/2 {
+  height: 50%;
+}
+
+.h-1\/4 {
+  height: 25%;
 }
 
 .h-10 {
@@ -2622,6 +2668,10 @@ html,
 
 .max-h-\[400px\] {
   max-height: 400px;
+}
+
+.max-h-\[45dvh\] {
+  max-height: 45dvh;
 }
 
 .max-h-\[760px\] {
@@ -3092,6 +3142,10 @@ html,
 
 .max-w-\[calc\(100vw-32px\)\] {
   max-width: calc(100vw - 32px);
+}
+
+.max-w-\[calc\(100vw-84px\)\] {
+  max-width: calc(100vw - 84px);
 }
 
 .max-w-\[min\(18rem\2c calc\(100vw-2rem\)\)\] {
@@ -3752,6 +3806,10 @@ html,
   border-radius: 0.75rem;
 }
 
+.rounded-\[25\%\] {
+  border-radius: 25%;
+}
+
 .rounded-b-2xl {
   border-bottom-right-radius: 1rem;
   border-bottom-left-radius: 1rem;
@@ -3803,6 +3861,11 @@ html,
   border-style: dashed;
 }
 
+.border-accent {
+  --tw-border-opacity: 1;
+  border-color: rgb(59 130 246 / var(--tw-border-opacity, 1));
+}
+
 .border-accent\/20 {
   border-color: rgb(59 130 246 / 0.2);
 }
@@ -3821,6 +3884,10 @@ html,
 
 .border-accent\/40 {
   border-color: rgb(59 130 246 / 0.4);
+}
+
+.border-accent\/70 {
+  border-color: rgb(59 130 246 / 0.7);
 }
 
 .border-amber-300\/15 {
@@ -4206,6 +4273,10 @@ html,
   background-color: rgb(59 130 246 / 0.15);
 }
 
+.bg-accent\/30 {
+  background-color: rgb(59 130 246 / 0.3);
+}
+
 .bg-accent\/40 {
   background-color: rgb(59 130 246 / 0.4);
 }
@@ -4587,6 +4658,10 @@ html,
 .bg-zinc-800 {
   --tw-bg-opacity: 1;
   background-color: rgb(39 39 42 / var(--tw-bg-opacity, 1));
+}
+
+.bg-zinc-800\/40 {
+  background-color: rgb(39 39 42 / 0.4);
 }
 
 .bg-zinc-800\/50 {
@@ -5256,6 +5331,10 @@ html,
 
 .text-\[38px\] {
   font-size: 38px;
+}
+
+.text-\[8px\] {
+  font-size: 8px;
 }
 
 .text-\[9\.5px\] {
@@ -7078,6 +7157,504 @@ html,
   overflow-wrap: anywhere;
 }
 
+/* Якорь сохраняет геометрию, а внутренняя поверхность визуально догоняет новую позицию. */
+
+.server-layout-row-motion {
+  animation: var(--rail-reorder-name, none) 180ms cubic-bezier(.2,.8,.2,1) both;
+}
+
+@keyframes server-layout-reorder-a {
+  from {
+    transform: translateY(var(--rail-from-y, 0px));
+  }
+
+  to {
+    transform: none;
+  }
+}
+
+@keyframes server-layout-reorder-b {
+  from {
+    transform: translateY(var(--rail-from-y, 0px));
+  }
+
+  to {
+    transform: none;
+  }
+}
+
+.server-layout-selection {
+  opacity: 0;
+  transform: scaleY(.4);
+  transition: opacity 140ms, transform 140ms;
+  pointer-events: none;
+}
+
+.server-layout-selection[data-selected="true"] {
+  opacity: 1;
+  transform: scaleY(1);
+}
+
+/* Состояния небольших элементов сохраняют DOM и допускают обратный переход. */
+
+.server-layout-voice-badge {
+  opacity: 0;
+  transform: scale(.65);
+  transition: opacity 140ms ease-out, transform 140ms ease-out;
+}
+
+.server-layout-voice-badge[data-open="true"] {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.server-folder-icon, .server-folder-preview {
+  pointer-events: none;
+  transition: opacity 160ms ease-out, transform 160ms ease-out;
+}
+
+.server-folder-icon[data-open="false"], .server-folder-preview[data-open="true"] {
+  opacity: 0;
+  transform: scale(.8);
+}
+
+.server-folder-icon[data-open="true"], .server-folder-preview[data-open="false"] {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.server-folder-button {
+  transition: background-color 150ms ease-out, border-color 150ms ease-out;
+}
+
+.server-layout-drop-marker {
+  opacity: 0;
+  transform: scale(.85);
+  transition: opacity 120ms ease-out, transform 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+.server-layout-drop-marker[data-open="true"] {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.server-layout-drop-zone[data-active="false"] {
+  pointer-events: none;
+}
+
+/* Изменение состава списка плавно освобождает или занимает место в потоке. */
+
+.server-layout-item {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows 180ms ease-out, opacity 160ms ease-out;
+}
+
+.server-layout-item-clip {
+  min-height: 0;
+  padding-bottom: 8px;
+  transition: padding-bottom 180ms ease-out;
+}
+
+/* Обрезка нужна только при входе и выходе, иначе она скрывает FLIP-перемещение. */
+
+.server-layout-item {
+  animation: server-layout-item-entry-clip 180ms;
+}
+
+@keyframes server-layout-item-entry-clip {
+  from, to {
+    clip-path: inset(0 -12px -4px -12px);
+  }
+}
+
+.server-layout-item[data-present="false"] {
+  animation: none;
+  clip-path: inset(0 -12px -4px -12px);
+}
+
+@starting-style {
+  .server-layout-item[data-present="true"] > .server-layout-item-clip {
+    padding-bottom: 0;
+  }
+}
+
+.server-layout-child-item > .server-layout-item-clip {
+  padding-bottom: 4px;
+}
+
+.server-layout-item[data-present="false"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.server-layout-item[data-present="false"] > .server-layout-item-clip {
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+/* Область прокрутки использует боковые отступы панели для маркеров и раскрытых папок.
+   Кнопки сохраняют ширину 48px, а вертикальная полоса занимает правый запас. */
+
+.server-layout-rows {
+  min-width: 0;
+  margin-inline: -12px;
+  padding-inline: 12px 0;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.server-layout-rows > .server-layout-item,
+.server-layout-rows > .server-layout-flow {
+  width: 48px;
+}
+
+.server-layout-rows[data-visible="false"] {
+  padding-bottom: 0;
+}
+
+.server-layout-feedback, .server-layout-drag-preview {
+  opacity: 1;
+  transition: opacity 160ms ease-out, scale 160ms ease-out;
+}
+
+.server-layout-feedback[data-open="false"], .server-layout-drag-preview[data-open="false"] {
+  opacity: 0;
+  scale: .9;
+  pointer-events: none;
+}
+
+@starting-style {
+  .server-layout-item[data-present="true"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .server-layout-feedback[data-open="true"], .server-layout-drag-preview[data-open="true"] {
+    opacity: 0;
+    scale: .9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .server-layout-item, .server-layout-item-clip, .server-layout-feedback, .server-layout-drag-preview {
+    transition: none;
+    animation: none;
+  }
+
+  .server-rail button, .server-folder-button, .server-layout-voice-badge, .server-folder-icon, .server-folder-preview, .server-layout-drop-marker {
+    transition: none;
+    animation: none;
+  }
+
+  .server-rail button {
+    transform: none !important;
+  }
+
+  .server-layout-row-motion {
+    animation: none;
+  }
+
+  .server-layout-selection {
+    transition: none;
+  }
+}
+
+/* Слои остаются смонтированными на время выхода, но не принимают ввод. */
+
+.server-layout-menu-layer > div,
+.server-layout-modal-layer > div {
+  opacity: 1;
+  transition: opacity 160ms ease-out;
+}
+
+.server-layout-menu-layer > div {
+  transform: translateX(0) scale(1);
+  transition: opacity 160ms ease-out, transform 160ms ease-out;
+  transform-origin: left center;
+}
+
+.server-layout-modal-layer > div > section {
+  transform: translateY(0) scale(1);
+  transition: transform 160ms ease-out;
+}
+
+.server-layout-menu-layer[data-open="false"],
+.server-layout-modal-layer[data-open="false"] {
+  pointer-events: none;
+}
+
+.server-layout-menu-layer[data-open="false"] > div,
+.server-layout-modal-layer[data-open="false"] > div {
+  opacity: 0;
+}
+
+.server-layout-menu-layer[data-open="false"] > div {
+  transform: translateX(-6px) scale(.98);
+}
+
+.server-layout-modal-layer[data-open="false"] > div > section {
+  transform: translateY(6px) scale(.98);
+}
+
+@starting-style {
+  .server-layout-menu-layer[data-open="true"] > div {
+    opacity: 0;
+    transform: translateX(-6px) scale(.98);
+  }
+
+  .server-layout-modal-layer[data-open="true"] > div {
+    opacity: 0;
+  }
+
+  .server-layout-modal-layer[data-open="true"] > div > section {
+    transform: translateY(6px) scale(.98);
+  }
+}
+
+.server-layout-sync {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  inset: 0 auto auto 12px;
+  width: 48px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgb(96 165 250 / .8);
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+
+.server-layout-sync[data-open="true"] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .server-layout-menu-layer > div,
+    .server-layout-modal-layer > div,
+    .server-layout-modal-layer > div > section,
+    .server-layout-sync {
+    transition: none;
+  }
+}
+
+/* Плавное раскрытие папки независимо от количества серверов. */
+
+.server-folder-content {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-inline: -12px -4px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: grid-template-rows 200ms ease-out, opacity 180ms ease-out, visibility 200ms;
+}
+
+.server-folder-content[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+/* Горизонтальный запас сохраняет маркер выбора и значок голосового подключения. */
+
+.server-folder-content-clip {
+  min-height: 0;
+  overflow: hidden;
+  padding-inline: 12px 4px;
+}
+
+/* Сенсорные цели измеряются по видимой области раскрывающейся папки. */
+
+.server-layout-flight {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  transform-origin: top left;
+  animation: var(--flight-name, server-layout-flight-a) var(--flight-duration, 200ms) cubic-bezier(.333,1,.667,1) both;
+}
+
+@keyframes server-layout-flight-a {
+  from {
+    transform: translate(var(--flight-x),var(--flight-y)) scale(var(--flight-sx),var(--flight-sy));
+  }
+
+  to {
+    transform: none;
+  }
+}
+
+@keyframes server-layout-flight-b {
+  from {
+    transform: translate(var(--flight-x),var(--flight-y)) scale(var(--flight-sx),var(--flight-sy));
+  }
+
+  to {
+    transform: none;
+  }
+}
+
+.server-layout-row-motion[data-flying="true"] .server-layout-server-avatar {
+  opacity: 0;
+}
+
+.server-folder-miniatures {
+  position: relative;
+  width: 34px;
+  height: 34px;
+}
+
+.server-folder-miniature {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 16px;
+  height: 16px;
+  translate: var(--mini-x) var(--mini-y);
+  opacity: 1;
+  scale: 1;
+  transition: translate 180ms ease-out, opacity 160ms ease-out, scale 160ms ease-out;
+}
+
+.server-folder-miniature[data-present="false"] {
+  opacity: 0;
+  scale: .65;
+}
+
+.server-folder-miniature[data-flying="true"] {
+  opacity: 0;
+  transition-property: translate, scale;
+}
+
+.server-layout-flow {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows 180ms ease-out, opacity 160ms ease-out;
+}
+
+.server-layout-flow-clip {
+  min-height: 0;
+}
+
+.server-layout-flow[data-open="false"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: grid-template-rows 180ms ease-out, opacity 160ms ease-out, visibility 180ms;
+}
+
+.server-layout-flow[data-open="false"] > .server-layout-flow-clip {
+  overflow: hidden;
+}
+
+.server-layout-popover {
+  opacity: 1;
+  translate: 0;
+  transition: opacity 160ms ease-out, translate 160ms ease-out, visibility 160ms;
+}
+
+.server-layout-popover[data-open="false"] {
+  opacity: 0;
+  translate: -4px 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.server-layout-startup {
+  opacity: 1;
+  transition: opacity 180ms ease-out, visibility 180ms;
+}
+
+.server-layout-startup[data-open="false"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@starting-style {
+  .server-layout-flow[data-open="true"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .server-layout-popover[data-open="true"] {
+    opacity: 0;
+    translate: -4px 0;
+  }
+
+  .server-folder-miniature[data-present="true"] {
+    opacity: 0;
+    scale: .65;
+  }
+
+  .server-layout-startup[data-open="true"] {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .server-layout-flight {
+    display: none;
+    animation: none;
+  }
+
+  .server-layout-row-motion[data-flying="true"] .server-layout-server-avatar, .server-folder-miniature[data-flying="true"][data-present="true"] {
+    opacity: 1;
+  }
+
+  .server-folder-miniature, .server-layout-flow, .server-layout-flow[data-open="false"], .server-layout-popover, .server-layout-startup {
+    transition: none;
+  }
+
+  .server-folder-content {
+    transition: none;
+  }
+}
+
+/* Центральные состояния каталога перекрываются только на время перехода. */
+
+.server-catalog-panel {
+  pointer-events: none;
+}
+
+.server-catalog-state {
+  opacity: 0;
+  transform: translateY(6px);
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 180ms ease-out, transform 180ms ease-out, visibility 180ms;
+}
+
+.server-catalog-state[data-open="true"] {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+@starting-style {
+  .server-catalog-state[data-open="true"] {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .server-catalog-state {
+    transition: none;
+    transform: none;
+  }
+
+  .server-catalog-spinner {
+    animation: none;
+  }
+}
+
 .markdown-code-keyword {
   color: #d8b4fe;
   color: light-dark(#a21caf, #d8b4fe);
@@ -8487,6 +9064,43 @@ html,
   color: rgb(63 63 70 / var(--tw-text-opacity, 1));
 }
 
+.before\:pointer-events-none::before {
+  content: var(--tw-content);
+  pointer-events: none;
+}
+
+.before\:absolute::before {
+  content: var(--tw-content);
+  position: absolute;
+}
+
+.before\:inset-0::before {
+  content: var(--tw-content);
+  inset: 0px;
+}
+
+.before\:-z-10::before {
+  content: var(--tw-content);
+  z-index: -10;
+}
+
+.before\:bg-zinc-950\/85::before {
+  content: var(--tw-content);
+  background-color: rgb(9 9 11 / 0.85);
+}
+
+.before\:backdrop-blur-xl::before {
+  content: var(--tw-content);
+  --tw-backdrop-blur: blur(24px);
+  -webkit-backdrop-filter: var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);
+  backdrop-filter: var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);
+}
+
+.before\:content-\[\'\'\]::before {
+  --tw-content: '';
+  content: var(--tw-content);
+}
+
 .first\:pt-4:first-child {
   padding-top: 1rem;
 }
@@ -8569,6 +9183,10 @@ html,
 
   .hover\:border-accent\/55:hover {
     border-color: rgb(59 130 246 / 0.55);
+  }
+
+  .hover\:border-accent\/70:hover {
+    border-color: rgb(59 130 246 / 0.7);
   }
 
   .hover\:border-amber-300\/40:hover {

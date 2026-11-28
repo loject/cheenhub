@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::control::ControlKind;
 use super::network::NetworkKind;
 use super::server::ServerKind;
+use super::server_layout::ServerLayoutKind;
 use super::social::SocialKind;
 use super::text_chat::TextChatKind;
 use super::voice_chat::VoiceChatKind;
@@ -21,6 +22,8 @@ pub enum RealtimeModule {
     Network,
     /// Сообщения управления сервером и события.
     Server,
+    /// Персональная конфигурация списка серверов.
+    ServerLayout,
     /// События друзей и личных сообщений.
     Social,
     /// Сообщения текстового чата и события.
@@ -38,6 +41,8 @@ pub enum RealtimeKind {
     Network(NetworkKind),
     /// Вид сообщения модуля управления сервером.
     Server(ServerKind),
+    /// Вид сообщения персональной конфигурации.
+    ServerLayout(ServerLayoutKind),
     /// Вид сообщения модуля друзей и личных сообщений.
     Social(SocialKind),
     /// Вид сообщения модуля текстового чата.
@@ -53,6 +58,7 @@ impl RealtimeKind {
             Self::Control(_) => RealtimeModule::Control,
             Self::Network(_) => RealtimeModule::Network,
             Self::Server(_) => RealtimeModule::Server,
+            Self::ServerLayout(_) => RealtimeModule::ServerLayout,
             Self::Social(_) => RealtimeModule::Social,
             Self::TextChat(_) => RealtimeModule::TextChat,
             Self::VoiceChat(_) => RealtimeModule::VoiceChat,
@@ -69,6 +75,7 @@ impl Serialize for RealtimeKind {
             Self::Control(kind) => kind.serialize(serializer),
             Self::Network(kind) => kind.serialize(serializer),
             Self::Server(kind) => kind.serialize(serializer),
+            Self::ServerLayout(kind) => kind.serialize(serializer),
             Self::Social(kind) => kind.serialize(serializer),
             Self::TextChat(kind) => kind.serialize(serializer),
             Self::VoiceChat(kind) => kind.serialize(serializer),
@@ -91,6 +98,9 @@ impl<'de> Deserialize<'de> for RealtimeKind {
         }
         if let Ok(kind) = ServerKind::deserialize(value.clone()) {
             return Ok(Self::Server(kind));
+        }
+        if let Ok(kind) = ServerLayoutKind::deserialize(value.clone()) {
+            return Ok(Self::ServerLayout(kind));
         }
         if let Ok(kind) = SocialKind::deserialize(value.clone()) {
             return Ok(Self::Social(kind));

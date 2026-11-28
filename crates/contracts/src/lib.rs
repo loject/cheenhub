@@ -23,3 +23,6 @@ pub mod video_presets;
 mod server_tier;
 
 pub use server_tier::{ServerLimits, ServerTierResponse};
+
+/// Контракты персональной организации списка серверов.
+pub mod server_layout;

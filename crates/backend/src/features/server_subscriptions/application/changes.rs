@@ -174,7 +174,9 @@ impl ServerQualityChanges {
         })
     }
 
-    /// Занимает блокировку записи качества сервера, не ожидая сетевых публикаций.
+    /// Сериализует изменения качества, удаление доступа и регистрацию голосового присутствия.
+    ///
+    /// Вызывающий код освобождает блокировку до сетевых публикаций.
     pub(crate) async fn lock(&self, server_id: Uuid) -> OwnedMutexGuard<()> {
         let server_lock = {
             let mut locks = self.locks.lock().await;

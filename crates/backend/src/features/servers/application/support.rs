@@ -11,6 +11,7 @@ use crate::features::auth::error::AuthError;
 use crate::features::images::application as image_application;
 use crate::features::servers::domain::{Server, ServerRoom};
 use crate::features::servers::error::ServerError;
+use crate::features::voice_chat::application as voice;
 use crate::state::AppState;
 
 pub(super) async fn server_summary(
@@ -278,6 +279,49 @@ pub(super) async fn server_for_room_manager(
     Err(ServerError::NotFound(
         "Сервер не найден или недоступен.".to_owned(),
     ))
+}
+
+/// Резервирует общий лимит изменений членства и раскладки для инициатора.
+pub(super) fn reserve_membership(
+    state: &AppState,
+    user_id: Uuid,
+) -> Result<crate::features::server_layout::LayoutAdmissionPermit, ServerError> {
+    state.layout_admission.try_reserve(user_id).map_err(|_| {
+        ServerError::BadRequest("Слишком много операций. Повтори попытку немного позже.".to_owned())
+    })
+}
+
+/// Результат удаления членства: ответ, сервер, пользователь и замок голосового входа.
+pub(super) type MembershipDeparture<T> = (T, Uuid, Uuid, tokio::sync::OwnedMutexGuard<()>);
+
+/// Отзывает голосовое присутствие и возвращает результат до сетевых публикаций.
+/// Независимая задача сохраняет резервацию до завершения согласования, даже если получатель ответа исчез.
+pub(super) async fn complete_departure<T>(
+    state: &AppState,
+    completed: tokio::sync::oneshot::Sender<Result<T, ServerError>>,
+    result: Result<MembershipDeparture<T>, ServerError>,
+) {
+    let (response, server_id, user_id, voice_join_guard) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = completed.send(Err(error));
+            return;
+        }
+    };
+    let removed = voice::revoke_departed_member(state, server_id, user_id).await;
+    drop(voice_join_guard);
+    let _ = completed.send(Ok(response));
+    tracing::debug!(%server_id, %user_id, "committed server membership departure; publishing updates");
+    tokio::join!(
+        crate::features::servers::realtime::fanout_author_roles_changed(
+            state,
+            &server_id,
+            Some(user_id),
+            None,
+        ),
+        crate::features::server_layout::reconcile_membership(state, user_id),
+        voice::publish_departed_member(state, removed),
+    );
 }
 
 pub(super) fn map_auth_error(error: AuthError) -> ServerError {

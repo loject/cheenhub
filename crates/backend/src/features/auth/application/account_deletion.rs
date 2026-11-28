@@ -147,7 +147,10 @@ pub(super) async fn finalize_pending_accounts(
         }
         .await;
         match result {
-            Ok(true) => finalized += 1,
+            Ok(true) => {
+                state.layout_store.forget_memory_account(user_id).await;
+                finalized += 1;
+            }
             Ok(false) => {}
             Err(error) => {
                 tracing::error!(%user_id, %error, "failed to finalize expired account and its server subscriptions; retrying on next tick")

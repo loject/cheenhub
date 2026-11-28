@@ -26,9 +26,10 @@ pub(super) async fn run_connection(
     realtime: &RealtimeHandle,
     mut network_quality: NetworkQualityHandle,
     reconnect_requests: &mut mpsc::UnboundedReceiver<()>,
+    user_id: &str,
 ) {
     loop {
-        let connection = run_connection_loop(realtime, network_quality).boxed_local();
+        let connection = run_connection_loop(realtime, network_quality, user_id).boxed_local();
         let requested = reconnect_requests.next().boxed_local();
         match select(requested, connection).await {
             Either::Left((request, connection)) => {
@@ -45,7 +46,11 @@ pub(super) async fn run_connection(
     }
 }
 
-async fn run_connection_loop(realtime: &RealtimeHandle, mut network_quality: NetworkQualityHandle) {
+async fn run_connection_loop(
+    realtime: &RealtimeHandle,
+    mut network_quality: NetworkQualityHandle,
+    user_id: &str,
+) {
     let mut reconnect_delay_ms = RECONNECT_INITIAL_DELAY_MS;
     loop {
         realtime.mark_connecting(if realtime.force_websocket() {
@@ -54,7 +59,7 @@ async fn run_connection_loop(realtime: &RealtimeHandle, mut network_quality: Net
             RealtimeTransportKind::WebTransport
         });
         info!("opening realtime session");
-        let access_token = match auth_api::fresh_access_token().await {
+        let access_token = match auth_api::fresh_access_token_for_user(user_id).await {
             Ok(access_token) => access_token,
             Err(error) => {
                 realtime.mark_disconnected().await;

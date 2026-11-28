@@ -23,31 +23,52 @@ pub(crate) async fn delete(
     let slot = state
         .server_quality_changes
         .try_reserve_user(server_id, user_id)?;
+    let permit = super::support::reserve_membership(state, user_id)?;
+    let bulk_job = state.layout_admission.try_reserve_bulk().map_err(|_| {
+        ServerError::BadRequest(
+            "Слишком много удалений серверов. Повтори попытку немного позже.".to_owned(),
+        )
+    })?;
     let state = state.clone();
     let access_token = access_token.to_owned();
-    // После начала удаления очистка presence не зависит от HTTP-запроса.
+    let (completed, result) = tokio::sync::oneshot::channel();
+    // Резервации команды освобождаются до массового согласования; его лимит независим.
     tokio::spawn(async move {
-        let _slot = slot;
-        delete_and_cleanup(&state, &access_token, server_id).await
-    })
-    .await
-    .map_err(anyhow::Error::from)?
+        let _bulk_job = bulk_job;
+        let outcome = delete_and_cleanup(&state, &access_token, server_id).await;
+        drop(slot);
+        drop(permit);
+        match outcome {
+            Ok((affected_users, cleanup)) => {
+                let _ = completed.send(cleanup);
+                crate::features::server_layout::reconcile_deleted_membership(
+                    &state,
+                    server_id,
+                    affected_users,
+                )
+                .await;
+            }
+            Err(error) => {
+                let _ = completed.send(Err(error));
+            }
+        }
+    });
+    result.await.map_err(anyhow::Error::from)?
 }
 
 async fn delete_and_cleanup(
     state: &AppState,
     access_token: &str,
     server_id: Uuid,
-) -> Result<(), ServerError> {
+) -> Result<(Vec<Uuid>, Result<(), ServerError>), ServerError> {
     let quality = state.server_quality_changes.lock(server_id).await;
     let owner_user_id = current_user_id(state, access_token).await?;
-
-    if !state
+    let Some(affected_users) = state
         .server_store
         .delete_owned_server(&server_id, &owner_user_id)
         .await
         .map_err(ServerError::Internal)?
-    {
+    else {
         tracing::warn!(
             %server_id,
             user_id = %owner_user_id,
@@ -56,7 +77,7 @@ async fn delete_and_cleanup(
         return Err(ServerError::NotFound(
             "Сервер не найден или недоступен.".to_owned(),
         ));
-    }
+    };
 
     let cleanup = state
         .subscription_store
@@ -64,18 +85,16 @@ async fn delete_and_cleanup(
         .await;
     drop(quality);
     crate::features::voice_chat::application::remove_deleted_server(state, server_id).await;
-    if let Err(error) = cleanup {
+    let cleanup = cleanup.map_err(|error| {
         tracing::error!(%server_id, %error, "failed to clean subscriptions of deleted server");
-        return Err(ServerError::Internal(error));
-    }
-
+        ServerError::Internal(error)
+    });
     tracing::info!(
         %server_id,
         owner_user_id = %owner_user_id,
         "deleted server with its rooms, members and invites"
     );
-
-    Ok(())
+    Ok((affected_users, cleanup))
 }
 
 /// Удаляет комнату с сервера, которым текущий пользователь управляет как владелец или по праву `ManageRooms`.

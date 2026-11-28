@@ -2,6 +2,171 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Якорь сохраняет геометрию, а внутренняя поверхность визуально догоняет новую позицию. */
+.server-layout-row-motion { animation: var(--rail-reorder-name, none) 180ms cubic-bezier(.2,.8,.2,1) both; }
+@keyframes server-layout-reorder-a { from { transform: translateY(var(--rail-from-y, 0px)); } to { transform: none; } }
+@keyframes server-layout-reorder-b { from { transform: translateY(var(--rail-from-y, 0px)); } to { transform: none; } }
+.server-layout-selection { opacity: 0; transform: scaleY(.4); transition: opacity 140ms, transform 140ms; pointer-events: none; }
+.server-layout-selection[data-selected="true"] { opacity: 1; transform: scaleY(1); }
+
+/* Состояния небольших элементов сохраняют DOM и допускают обратный переход. */
+.server-layout-voice-badge { opacity: 0; transform: scale(.65); transition: opacity 140ms ease-out, transform 140ms ease-out; }
+.server-layout-voice-badge[data-open="true"] { opacity: 1; transform: scale(1); }
+.server-folder-icon, .server-folder-preview { pointer-events: none; transition: opacity 160ms ease-out, transform 160ms ease-out; }
+.server-folder-icon[data-open="false"], .server-folder-preview[data-open="true"] { opacity: 0; transform: scale(.8); }
+.server-folder-icon[data-open="true"], .server-folder-preview[data-open="false"] { opacity: 1; transform: scale(1); }
+.server-folder-button { transition: background-color 150ms ease-out, border-color 150ms ease-out; }
+.server-layout-drop-marker { opacity: 0; transform: scale(.85); transition: opacity 120ms ease-out, transform 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out; }
+.server-layout-drop-marker[data-open="true"] { opacity: 1; transform: scale(1); }
+.server-layout-drop-zone[data-active="false"] { pointer-events: none; }
+
+/* Изменение состава списка плавно освобождает или занимает место в потоке. */
+.server-layout-item { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows 180ms ease-out, opacity 160ms ease-out; }
+.server-layout-item-clip { min-height: 0; padding-bottom: 8px; transition: padding-bottom 180ms ease-out; }
+/* Обрезка нужна только при входе и выходе, иначе она скрывает FLIP-перемещение. */
+.server-layout-item { animation: server-layout-item-entry-clip 180ms; }
+@keyframes server-layout-item-entry-clip {
+    from, to { clip-path: inset(0 -12px -4px -12px); }
+}
+.server-layout-item[data-present="false"] { animation: none; clip-path: inset(0 -12px -4px -12px); }
+@starting-style {
+    .server-layout-item[data-present="true"] > .server-layout-item-clip { padding-bottom: 0; }
+}
+.server-layout-child-item > .server-layout-item-clip { padding-bottom: 4px; }
+.server-layout-item[data-present="false"] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
+.server-layout-item[data-present="false"] > .server-layout-item-clip { overflow: hidden; padding-bottom: 0; }
+/* Область прокрутки использует боковые отступы панели для маркеров и раскрытых папок.
+   Кнопки сохраняют ширину 48px, а вертикальная полоса занимает правый запас. */
+.server-layout-rows {
+    min-width: 0;
+    margin-inline: -12px;
+    padding-inline: 12px 0;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+}
+.server-layout-rows > .server-layout-item,
+.server-layout-rows > .server-layout-flow { width: 48px; }
+.server-layout-rows[data-visible="false"] { padding-bottom: 0; }
+.server-layout-feedback, .server-layout-drag-preview { opacity: 1; transition: opacity 160ms ease-out, scale 160ms ease-out; }
+.server-layout-feedback[data-open="false"], .server-layout-drag-preview[data-open="false"] { opacity: 0; scale: .9; pointer-events: none; }
+@starting-style {
+    .server-layout-item[data-present="true"] { grid-template-rows: 0fr; opacity: 0; }
+    .server-layout-feedback[data-open="true"], .server-layout-drag-preview[data-open="true"] { opacity: 0; scale: .9; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .server-layout-item, .server-layout-item-clip, .server-layout-feedback, .server-layout-drag-preview { transition: none; animation: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .server-rail button, .server-folder-button, .server-layout-voice-badge, .server-folder-icon, .server-folder-preview, .server-layout-drop-marker { transition: none; animation: none; }
+    .server-rail button { transform: none !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .server-layout-row-motion { animation: none; }
+    .server-layout-selection { transition: none; }
+}
+
+/* Слои остаются смонтированными на время выхода, но не принимают ввод. */
+.server-layout-menu-layer > div,
+.server-layout-modal-layer > div {
+    opacity: 1;
+    transition: opacity 160ms ease-out;
+}
+.server-layout-menu-layer > div { transform: translateX(0) scale(1); transition: opacity 160ms ease-out, transform 160ms ease-out; transform-origin: left center; }
+.server-layout-modal-layer > div > section { transform: translateY(0) scale(1); transition: transform 160ms ease-out; }
+.server-layout-menu-layer[data-open="false"],
+.server-layout-modal-layer[data-open="false"] { pointer-events: none; }
+.server-layout-menu-layer[data-open="false"] > div,
+.server-layout-modal-layer[data-open="false"] > div { opacity: 0; }
+.server-layout-menu-layer[data-open="false"] > div { transform: translateX(-6px) scale(.98); }
+.server-layout-modal-layer[data-open="false"] > div > section { transform: translateY(6px) scale(.98); }
+@starting-style {
+    .server-layout-menu-layer[data-open="true"] > div { opacity: 0; transform: translateX(-6px) scale(.98); }
+    .server-layout-modal-layer[data-open="true"] > div { opacity: 0; }
+    .server-layout-modal-layer[data-open="true"] > div > section { transform: translateY(6px) scale(.98); }
+}
+.server-layout-sync { position: absolute; z-index: 1; pointer-events: none; inset: 0 auto auto 12px; width: 48px; height: 3px; border-radius: 999px; background: rgb(96 165 250 / .8); opacity: 0; transition: opacity 160ms ease-out; }
+.server-layout-sync[data-open="true"] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+    .server-layout-menu-layer > div,
+    .server-layout-modal-layer > div,
+    .server-layout-modal-layer > div > section,
+    .server-layout-sync { transition: none; }
+}
+
+/* Плавное раскрытие папки независимо от количества серверов. */
+.server-folder-content {
+    display: grid;
+    grid-template-rows: 0fr;
+    margin-inline: -12px -4px;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: grid-template-rows 200ms ease-out, opacity 180ms ease-out, visibility 200ms;
+}
+
+.server-folder-content[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+}
+
+/* Горизонтальный запас сохраняет маркер выбора и значок голосового подключения. */
+.server-folder-content-clip {
+    min-height: 0;
+    overflow: hidden;
+    padding-inline: 12px 4px;
+}
+
+/* Сенсорные цели измеряются по видимой области раскрывающейся папки. */
+.server-layout-flight { position: absolute; z-index: 20; pointer-events: none; transform-origin: top left; animation: var(--flight-name, server-layout-flight-a) var(--flight-duration, 200ms) cubic-bezier(.333,1,.667,1) both; }
+@keyframes server-layout-flight-a {
+    from { transform: translate(var(--flight-x),var(--flight-y)) scale(var(--flight-sx),var(--flight-sy)); }
+    to { transform: none; }
+}
+@keyframes server-layout-flight-b {
+    from { transform: translate(var(--flight-x),var(--flight-y)) scale(var(--flight-sx),var(--flight-sy)); }
+    to { transform: none; }
+}
+.server-layout-row-motion[data-flying="true"] .server-layout-server-avatar { opacity: 0; }
+.server-folder-miniatures { position: relative; width: 34px; height: 34px; }
+.server-folder-miniature { position: absolute; top: 0; left: 0; width: 16px; height: 16px; translate: var(--mini-x) var(--mini-y); opacity: 1; scale: 1; transition: translate 180ms ease-out, opacity 160ms ease-out, scale 160ms ease-out; }
+.server-folder-miniature[data-present="false"] { opacity: 0; scale: .65; }
+.server-folder-miniature[data-flying="true"] { opacity: 0; transition-property: translate, scale; }
+.server-layout-flow { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows 180ms ease-out, opacity 160ms ease-out; }
+.server-layout-flow-clip { min-height: 0; }
+.server-layout-flow[data-open="false"] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; visibility: hidden; transition: grid-template-rows 180ms ease-out, opacity 160ms ease-out, visibility 180ms; }
+.server-layout-flow[data-open="false"] > .server-layout-flow-clip { overflow: hidden; }
+.server-layout-popover { opacity: 1; translate: 0; transition: opacity 160ms ease-out, translate 160ms ease-out, visibility 160ms; }
+.server-layout-popover[data-open="false"] { opacity: 0; translate: -4px 0; visibility: hidden; pointer-events: none; }
+.server-layout-startup { opacity: 1; transition: opacity 180ms ease-out, visibility 180ms; }
+.server-layout-startup[data-open="false"] { opacity: 0; visibility: hidden; pointer-events: none; }
+@starting-style {
+    .server-layout-flow[data-open="true"] { grid-template-rows: 0fr; opacity: 0; }
+    .server-layout-popover[data-open="true"] { opacity: 0; translate: -4px 0; }
+    .server-folder-miniature[data-present="true"] { opacity: 0; scale: .65; }
+    .server-layout-startup[data-open="true"] { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .server-layout-flight { display: none; animation: none; }
+    .server-layout-row-motion[data-flying="true"] .server-layout-server-avatar, .server-folder-miniature[data-flying="true"][data-present="true"] { opacity: 1; }
+    .server-folder-miniature, .server-layout-flow, .server-layout-flow[data-open="false"], .server-layout-popover, .server-layout-startup { transition: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .server-folder-content { transition: none; }
+}
+
+/* Центральные состояния каталога перекрываются только на время перехода. */
+.server-catalog-panel { pointer-events: none; }
+.server-catalog-state { opacity: 0; transform: translateY(6px); visibility: hidden; pointer-events: none; transition: opacity 180ms ease-out, transform 180ms ease-out, visibility 180ms; }
+.server-catalog-state[data-open="true"] { opacity: 1; transform: none; visibility: visible; pointer-events: auto; }
+@starting-style { .server-catalog-state[data-open="true"] { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) {
+    .server-catalog-state { transition: none; transform: none; }
+    .server-catalog-spinner { animation: none; }
+}
+
 .markdown-code-keyword { color: #d8b4fe; color: light-dark(#a21caf, #d8b4fe); }
 .markdown-code-string { color: #86efac; color: light-dark(#047857, #86efac); }
 .markdown-code-comment { color: #94a3b8; color: light-dark(#64748b, #94a3b8); }

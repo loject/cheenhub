@@ -1,25 +1,61 @@
 //! Операции с системным профилем сервера в PostgreSQL.
 
+use cheenhub_contracts::rest::ServerRoomKind;
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
-    Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    IntoActiveModel, QueryFilter, Set, TransactionTrait,
 };
 use uuid::Uuid;
 
 use crate::features::auth::infrastructure::system_account;
 use crate::features::server_subscriptions::domain::DEFAULT_SERVER_AUDIO_BITRATE_BPS;
-use crate::features::servers::domain::{Server, ServerAccess, ServerSystemAccount};
+use crate::features::servers::domain::{
+    Server, ServerAccess, ServerRoomWriteAccess, ServerSystemAccount,
+};
 use crate::features::servers::infrastructure::entities::{server_members, servers};
 
-/// Атомарно создаёт сервер вместе с принадлежащим ему системным аккаунтом.
+/// Сохраняет все начальные данные сервера в одной транзакции PostgreSQL.
+pub(super) async fn create_server(
+    database: &DatabaseConnection,
+    owner_user_id: &Uuid,
+    name: String,
+    initial_room_name: String,
+) -> anyhow::Result<Server> {
+    let transaction = database.begin().await?;
+    let server = insert_server_row(&transaction, owner_user_id, name).await?;
+    super::postgres_members::insert_server_member(&transaction, &server.id, owner_user_id).await?;
+    super::postgres_rooms::insert_room(
+        &transaction,
+        &server.id,
+        initial_room_name,
+        ServerRoomKind::TextAndVoice,
+        ServerRoomWriteAccess::all_members(),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(server)
+}
+
+/// Вставляет сервер и системный аккаунт для отдельных тестовых сценариев.
+#[cfg(test)]
 pub(super) async fn insert_server(
     database: &DatabaseConnection,
     owner_user_id: &Uuid,
     name: String,
 ) -> anyhow::Result<Server> {
-    let now = Utc::now();
     let transaction = database.begin().await?;
+    let server = insert_server_row(&transaction, owner_user_id, name).await?;
+    transaction.commit().await?;
+    Ok(server)
+}
+
+async fn insert_server_row(
+    transaction: &DatabaseTransaction,
+    owner_user_id: &Uuid,
+    name: String,
+) -> anyhow::Result<Server> {
+    let now = Utc::now();
     let model = servers::ActiveModel {
         id: Set(Uuid::new_v4()),
         owner_user_id: Set(*owner_user_id),
@@ -29,17 +65,16 @@ pub(super) async fn insert_server(
         created_at: Set(now),
         updated_at: Set(now),
     }
-    .insert(&transaction)
+    .insert(transaction)
     .await?;
     system_account::insert(
-        &transaction,
+        transaction,
         model.id,
         model.name.clone(),
         model.avatar_image_id,
         now,
     )
     .await?;
-    transaction.commit().await?;
     Ok(model.into())
 }
 

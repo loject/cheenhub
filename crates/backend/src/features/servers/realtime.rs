@@ -158,8 +158,6 @@ pub(crate) async fn handle(
             let payload: KickServerInviteMember = decode_payload(&envelope)?;
             match application::kick_server_invite_member(state, user_id, payload).await {
                 Ok(response) => {
-                    let server_id = Uuid::parse_str(&response.server_id)?;
-                    let member_id = Uuid::parse_str(&response.user_id)?;
                     write_envelope(
                         send,
                         RealtimeModule::Server,
@@ -167,9 +165,7 @@ pub(crate) async fn handle(
                         Some(request_id),
                         response,
                     )
-                    .await?;
-                    fanout_author_roles_changed(state, &server_id, Some(member_id), None).await;
-                    Ok(())
+                    .await
                 }
                 Err(error) => reject_server_error(send, Some(request_id), error).await,
             }
@@ -179,8 +175,6 @@ pub(crate) async fn handle(
             let payload: KickServerMember = decode_payload(&envelope)?;
             match application::kick_server_member(state, user_id, payload).await {
                 Ok(response) => {
-                    let server_id = Uuid::parse_str(&response.server_id)?;
-                    let member_id = Uuid::parse_str(&response.user_id)?;
                     write_envelope(
                         send,
                         RealtimeModule::Server,
@@ -188,9 +182,7 @@ pub(crate) async fn handle(
                         Some(request_id),
                         response,
                     )
-                    .await?;
-                    fanout_author_roles_changed(state, &server_id, Some(member_id), None).await;
-                    Ok(())
+                    .await
                 }
                 Err(error) => reject_server_error(send, Some(request_id), error).await,
             }

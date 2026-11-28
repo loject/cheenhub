@@ -8,12 +8,22 @@ use uuid::Uuid;
 use crate::features::servers::domain::{ServerMember, ServerMemberExclusion};
 use crate::features::servers::infrastructure::in_memory::InMemoryState;
 
+#[cfg(test)]
 pub(super) fn insert_server_member(
     shared_state: &Mutex<InMemoryState>,
     server_id: &Uuid,
     user_id: &Uuid,
 ) -> anyhow::Result<ServerMember> {
     let mut state = shared_state.lock().map_err(|_| poisoned())?;
+    Ok(insert_member(&mut state, server_id, user_id))
+}
+
+/// Вставляет активное членство под блокировкой вызывающего кода.
+pub(super) fn insert_member(
+    state: &mut InMemoryState,
+    server_id: &Uuid,
+    user_id: &Uuid,
+) -> ServerMember {
     let member = ServerMember {
         id: Uuid::new_v4(),
         server_id: *server_id,
@@ -24,7 +34,7 @@ pub(super) fn insert_server_member(
 
     state.members.push(member.clone());
 
-    Ok(member)
+    member
 }
 
 pub(super) fn find_active_server_member(
@@ -75,14 +85,21 @@ pub(super) fn leave_server(
     Ok(())
 }
 
-pub(super) fn insert_server_member_exclusion(
+/// Завершает членство и сохраняет исключение под одной блокировкой.
+pub(super) fn exclude_server_member(
     shared_state: &Mutex<InMemoryState>,
     server_id: &Uuid,
     user_id: &Uuid,
     initiator_user_id: &Uuid,
     expires_at: DateTime<Utc>,
-) -> anyhow::Result<ServerMemberExclusion> {
+) -> anyhow::Result<bool> {
     let mut state = shared_state.lock().map_err(|_| poisoned())?;
+    let Some(member) = state.members.iter_mut().find(|member| {
+        member.server_id == *server_id && member.user_id == *user_id && member.left_at.is_none()
+    }) else {
+        return Ok(false);
+    };
+    member.left_at = Some(Utc::now());
     let exclusion = ServerMemberExclusion {
         id: Uuid::new_v4(),
         server_id: *server_id,
@@ -92,9 +109,9 @@ pub(super) fn insert_server_member_exclusion(
         created_at: Utc::now(),
     };
 
-    state.exclusions.push(exclusion.clone());
+    state.exclusions.push(exclusion);
 
-    Ok(exclusion)
+    Ok(true)
 }
 
 pub(super) fn find_active_server_member_exclusion(
@@ -120,3 +137,6 @@ pub(super) fn find_active_server_member_exclusion(
 fn poisoned() -> anyhow::Error {
     anyhow::anyhow!("in-memory server store lock poisoned")
 }
+
+#[cfg(test)]
+mod tests;

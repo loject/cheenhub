@@ -46,6 +46,7 @@ mod m20261023_000042_add_text_message_edited_at;
 mod m20261110_000043_create_user_privacy;
 mod m20261112_000044_add_dm_call_events;
 mod m20261123_000045_create_server_subscriptions;
+mod m20261128_000046_create_server_layout;
 #[cfg(test)]
 mod tests;
 
@@ -103,6 +104,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261110_000043_create_user_privacy::Migration),
             Box::new(m20261112_000044_add_dm_call_events::Migration),
             Box::new(m20261123_000045_create_server_subscriptions::Migration),
+            Box::new(m20261128_000046_create_server_layout::Migration),
         ]
     }
 }

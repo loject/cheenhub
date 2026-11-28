@@ -11,9 +11,10 @@ use cheenhub_contracts::rest::{
 use crate::features::auth::api as auth_api;
 
 /// Загружает серверы, доступные текущему пользователю.
-pub(crate) async fn list_servers() -> Result<Vec<ServerSummary>, String> {
-    let access_token = auth_api::fresh_access_token().await?;
+pub(crate) async fn list_servers(user_id: &str) -> Result<Vec<ServerSummary>, String> {
+    let access_token = auth_api::fresh_access_token_for_user(user_id).await?;
     let response = auth_api::get("/servers")
+        .timeout(std::time::Duration::from_secs(15))
         .header("Authorization", &format!("Bearer {access_token}"))
         .send()
         .await

@@ -47,6 +47,7 @@ async fn fetch_verification_key() -> Result<AuthVerificationKey, JwtVerifyError>
         warn!("backend returned invalid JWT verification settings");
         return Err(JwtVerifyError::VerificationKeyUnavailable);
     }
+    super::offline_identity::save_key(&key);
     info!(key_id = %key.key_id, "loaded JWT verification key from backend");
     Ok(key)
 }
@@ -125,6 +126,34 @@ pub(crate) fn verify(
     token: &str,
     key: &AuthVerificationKey,
 ) -> Result<AccessClaims, JwtVerifyError> {
+    let claims = verify_signature(token, key)?;
+    if claims.exp <= now_seconds() {
+        return Err(JwtVerifyError::Expired);
+    }
+    Ok(claims)
+}
+
+/// Проверяет действующий JWT и совпадение его владельца с ожидаемым аккаунтом.
+pub(super) fn verify_for_user(
+    token: &str,
+    key: &AuthVerificationKey,
+    user_id: &str,
+) -> Result<(), JwtVerifyError> {
+    let claims = verify(token, key)?;
+    if claims.sub != user_id {
+        return Err(JwtVerifyError::InvalidToken);
+    }
+    Ok(())
+}
+
+/// Проверяет подпись и структуру JWT без проверки срока действия.
+///
+/// Для авторизации используется только verify; эта функция также нужна локальному
+/// read-only просмотру кеша. Истёкший токен не становится действительным.
+pub(super) fn verify_signature(
+    token: &str,
+    key: &AuthVerificationKey,
+) -> Result<AccessClaims, JwtVerifyError> {
     let mut parts = token.split('.');
     let header = parts.next().ok_or(JwtVerifyError::InvalidToken)?;
     let payload = parts.next().ok_or(JwtVerifyError::InvalidToken)?;
@@ -162,10 +191,6 @@ pub(crate) fn verify(
     if claims.kid != key.key_id {
         return Err(JwtVerifyError::InvalidToken);
     }
-    if claims.exp <= now_seconds() {
-        return Err(JwtVerifyError::Expired);
-    }
-
     Ok(claims)
 }
 

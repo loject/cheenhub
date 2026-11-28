@@ -30,6 +30,7 @@ mod room_menu_policy;
 mod room_sidebar_list;
 mod room_write_access_field;
 pub(crate) mod server_avatar;
+mod server_catalog_panel;
 pub(crate) mod server_context_menu;
 pub(crate) mod server_instance;
 mod server_leave_modal;
@@ -52,5 +53,6 @@ mod server_rooms_sidebar_styles;
 mod server_rooms_state;
 pub(crate) mod sidebar_menu_dismiss_layer;
 pub(crate) mod user_context_menu;
-mod voice_connected_badge;
+/// Индикатор подтверждённого голосового подключения для списка серверов и оболочки приложения.
+pub(crate) mod voice_connected_badge;
 pub(crate) mod workspace_split;

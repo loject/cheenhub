@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 use std::sync::Mutex;
 use uuid::Uuid;
 
-use crate::features::server_subscriptions::domain::DEFAULT_SERVER_AUDIO_BITRATE_BPS;
 use crate::features::servers::domain::{
     Server, ServerAccess, ServerInvite, ServerInviteUse, ServerMember, ServerMemberExclusion,
     ServerRole, ServerRoom, ServerRoomWriteAccess, ServerSystemAccount,
@@ -34,26 +33,28 @@ pub(super) struct InMemoryState {
 
 #[async_trait]
 impl ServerStore for InMemoryServerStore {
+    async fn create_server(
+        &self,
+        owner_user_id: &Uuid,
+        name: String,
+        initial_room_name: String,
+    ) -> anyhow::Result<Server> {
+        super::in_memory_system_accounts::create_server(
+            &self.state,
+            owner_user_id,
+            name,
+            initial_room_name,
+        )
+    }
+
+    #[cfg(test)]
     async fn insert_server(&self, owner_user_id: &Uuid, name: String) -> anyhow::Result<Server> {
         let mut state = self.state.lock().map_err(|_| poisoned())?;
-        let now = Utc::now();
-        let server = Server {
-            id: Uuid::new_v4(),
-            owner_user_id: *owner_user_id,
+        Ok(super::in_memory_system_accounts::insert_server(
+            &mut state,
+            owner_user_id,
             name,
-            avatar_image_id: None,
-            audio_bitrate_bps: DEFAULT_SERVER_AUDIO_BITRATE_BPS,
-            created_at: now,
-            updated_at: now,
-        };
-
-        state.system_accounts.push(ServerSystemAccount {
-            id: server.id,
-            nickname: server.name.clone(),
-            avatar_image_id: server.avatar_image_id,
-        });
-        state.servers.push(server.clone());
-        Ok(server)
+        ))
     }
 
     async fn count_servers(&self) -> anyhow::Result<u64> {
@@ -165,17 +166,13 @@ impl ServerStore for InMemoryServerStore {
         &self,
         server_id: &Uuid,
         owner_user_id: &Uuid,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<Option<Vec<Uuid>>> {
         let mut state = self.state.lock().map_err(|_| poisoned())?;
-
-        let deleted =
-            super::in_memory_deletion::delete_owned_server(&mut state, server_id, owner_user_id);
-        if deleted {
-            state
-                .system_accounts
-                .retain(|account| account.id != *server_id);
-        }
-        Ok(deleted)
+        Ok(super::in_memory_deletion::delete_owned_server(
+            &mut state,
+            server_id,
+            owner_user_id,
+        ))
     }
 
     async fn insert_server_invite(
@@ -281,6 +278,7 @@ impl ServerStore for InMemoryServerStore {
             .cloned())
     }
 
+    #[cfg(test)]
     async fn insert_server_member(
         &self,
         server_id: &Uuid,
@@ -308,14 +306,14 @@ impl ServerStore for InMemoryServerStore {
         super::in_memory_members::leave_server(&self.state, server_id, user_id)
     }
 
-    async fn insert_server_member_exclusion(
+    async fn exclude_server_member(
         &self,
         server_id: &Uuid,
         user_id: &Uuid,
         initiator_user_id: &Uuid,
         expires_at: DateTime<Utc>,
-    ) -> anyhow::Result<ServerMemberExclusion> {
-        super::in_memory_members::insert_server_member_exclusion(
+    ) -> anyhow::Result<bool> {
+        super::in_memory_members::exclude_server_member(
             &self.state,
             server_id,
             user_id,

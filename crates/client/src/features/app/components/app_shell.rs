@@ -22,11 +22,10 @@ use super::app_shell_state::{
     default_server_shell_state, saved_server_shell_state, upsert_server_shell_state,
 };
 use super::create_server_modal::CreateServerModal;
-use super::empty_servers_panel::EmptyServersPanel;
 use super::invite_link_modal::InviteLinkModal;
+use super::server_catalog_panel::ServerCatalogPanel;
 use super::server_instance::ServerInstance;
 use super::server_leave_modal::ServerLeaveModal;
-use super::server_list_error::ServerListError;
 use super::server_rail::ServerRail;
 
 #[derive(Clone, PartialEq)]
@@ -87,16 +86,21 @@ pub(crate) fn AppShell() -> Element {
         || host_logs_active;
     let workspace = AppWorkspaceRoute::from_route(&route).unwrap_or(AppWorkspaceRoute::Friends);
     let servers = use_server_registry();
+    let layout_user = use_context::<crate::features::app::current_user::CurrentUserContext>();
     use_context_provider(move || servers);
     let selection_router = router();
     let active_server_id =
         use_memo(move || active_server_for_route(&selection_router.current::<Route>()));
-    let mut loaded_servers = use_signal(|| false);
-    let mut is_loading_servers = use_signal(|| false);
     let mut server_load_attempt = use_signal(|| 0_u32);
-    let mut started_server_load_attempt = use_signal(|| None::<u32>);
+    let mut completed_server_load_attempt = use_signal(|| None::<u32>);
+    let loaded_servers = use_memo(move || completed_server_load_attempt().is_some());
+    let is_loading_servers =
+        use_memo(move || completed_server_load_attempt() != Some(server_load_attempt()));
     let mut retried_server_route = use_signal(|| None::<String>);
     let mut server_status = use_signal(String::new);
+    let mut catalog_retry_delay = use_signal(|| 1_000_u32);
+    let mut catalog_observation =
+        use_signal(|| None::<crate::features::server_layout::CatalogObservation>);
     let mut is_add_server_open = use_signal(|| false);
     let mut is_create_server_open = use_signal(|| false);
     let mut is_user_settings_open = use_signal(|| false);
@@ -104,8 +108,9 @@ pub(crate) fn AppShell() -> Element {
     let mut shell_state = use_signal(default_server_shell_state);
     let mut shell_state_by_server = use_signal(Vec::<(String, ServerShellState)>::new);
     let mut app_modal = use_signal(|| None::<AppModal>);
+    let catalog_loading = is_loading_servers();
     let show_empty_servers = loaded_servers()
-        && !is_loading_servers()
+        && !catalog_loading
         && servers.list().is_empty()
         && server_status().is_empty();
     let social_workspace_active = !host_settings_active && workspace.is_social();
@@ -135,40 +140,66 @@ pub(crate) fn AppShell() -> Element {
         active_room.set_conversation_id(workspace.conversation_id().map(ToOwned::to_owned));
     });
 
-    use_effect(move || {
+    use_resource(move || {
         let attempt = server_load_attempt();
-        if started_server_load_attempt() == Some(attempt) {
-            return;
-        }
-
-        started_server_load_attempt.set(Some(attempt));
-        loaded_servers.set(true);
-        is_loading_servers.set(true);
-
-        spawn(async move {
+        async move {
+            let user_id = layout_user.require_user().id;
+            let observation = crate::features::server_layout::begin_catalog_load(&user_id).await;
+            if *server_load_attempt.peek() != attempt {
+                return;
+            }
             debug!(attempt, "loading available app servers");
-            match api::list_servers().await {
+            let registry_generation = servers.catalog_generation();
+            let result = api::list_servers(&user_id).await;
+            if *server_load_attempt.peek() != attempt {
+                debug!(attempt, "discarded superseded server catalog response");
+                return;
+            }
+            match result {
                 Ok(next_servers) => {
+                    if !servers.replace_if_current(registry_generation, &next_servers) {
+                        debug!(
+                            attempt,
+                            registry_generation,
+                            "server registry changed during catalog load; retrying"
+                        );
+                        server_load_attempt.with_mut(|value| *value = value.saturating_add(1));
+                        return;
+                    }
                     info!(
                         attempt,
                         server_count = next_servers.len(),
                         "available app servers loaded"
                     );
-                    servers.replace(next_servers);
+                    catalog_retry_delay.set(1_000);
+                    catalog_observation.set(Some(observation));
                     server_status.set(String::new());
                     retried_server_route.set(None);
+                    completed_server_load_attempt.set(Some(attempt));
+                    crate::features::server_layout::save_catalog(
+                        &user_id,
+                        &next_servers,
+                        observation,
+                    )
+                    .await;
+                    return;
                 }
                 Err(error) => {
-                    warn!(
-                        attempt,
-                        %error,
-                        "failed to load available app servers"
-                    );
+                    warn!(attempt, %error, "failed to load available app servers");
                     server_status.set(error);
                 }
             }
-            is_loading_servers.set(false);
-        });
+            completed_server_load_attempt.set(Some(attempt));
+            if !server_status.peek().is_empty() {
+                let delay = *catalog_retry_delay.peek();
+                catalog_retry_delay.set((delay * 2).min(15_000));
+                crate::features::runtime::sleep_ms(delay).await;
+                if *server_load_attempt.peek() == attempt && !server_status.peek().is_empty() {
+                    debug!(attempt, delay, "retrying failed server catalog load");
+                    server_load_attempt.with_mut(|value| *value = value.saturating_add(1));
+                }
+            }
+        }
     });
 
     let retry_router = router();
@@ -205,7 +236,7 @@ pub(crate) fn AppShell() -> Element {
     });
 
     use_effect(move || {
-        if !loaded_servers() || is_loading_servers() {
+        if completed_server_load_attempt() != Some(server_load_attempt()) {
             return;
         }
 
@@ -238,6 +269,7 @@ pub(crate) fn AppShell() -> Element {
             "server left the app server list"
         );
         servers.remove(&removed_server_id);
+        server_load_attempt.with_mut(|attempt| *attempt = attempt.saturating_add(1));
 
         let mut next_states = shell_state_by_server();
         next_states.retain(|(server_id, _)| server_id != &removed_server_id);
@@ -253,7 +285,6 @@ pub(crate) fn AppShell() -> Element {
             .unwrap_or_else(default_server_shell_state);
 
         shell_state.set(next_shell_state);
-        server_status.set(String::new());
         if active_server_id().as_deref() == Some(removed_server_id.as_str()) {
             navigator.replace(Route::AppFriends {});
         }
@@ -265,22 +296,21 @@ pub(crate) fn AppShell() -> Element {
             id: "app-shell",
             "data-chat-open": if shell_state().chat_open { "true" } else { "false" },
             "data-room-kind": shell_state().room_kind,
-            class: "grid-bg flex h-screen min-h-0 w-full overflow-hidden bg-zinc-950 text-zinc-100 selection:bg-zinc-700/40",
+            class: "grid-bg relative flex h-screen min-h-0 w-full overflow-hidden bg-zinc-950 text-zinc-100 selection:bg-zinc-700/40",
             ServerRail {
                 servers: servers.list(),
+                catalog_observation: catalog_observation(),
                 active_server_id: active_server_id(),
                 social_active: social_workspace_active,
                 host_settings_active,
                 host_access_loading,
                 host_access_error,
                 is_host_owner,
-                is_loading: is_loading_servers(),
+                is_loading: catalog_loading,
                 status: server_status(),
                 on_retry_servers: move |_| {
-                    if !is_loading_servers() {
-                        info!("retrying available server list load");
-                        server_load_attempt.with_mut(|attempt| *attempt = attempt.saturating_add(1));
-                    }
+                    debug!("refreshing available server list");
+                    server_load_attempt.with_mut(|attempt| *attempt = attempt.saturating_add(1));
                 },
                 download_menu_open,
                 on_select_server: move |server_id: String| {
@@ -323,25 +353,20 @@ pub(crate) fn AppShell() -> Element {
                     },
                 }
             }
-            if !host_settings_active && !social_workspace_active
-                && !server_status().is_empty() && servers.list().is_empty() {
-                section { class: "flex flex-1 items-center justify-center p-6",
-                    ServerListError {
-                        is_loading: is_loading_servers(),
-                        on_retry: move |_| {
-                            if !is_loading_servers() {
-                                info!("retrying server list from workspace error");
-                                server_load_attempt.with_mut(|attempt| *attempt = attempt.saturating_add(1));
-                            }
-                        },
+            ServerCatalogPanel {
+                visible: !host_settings_active && !social_workspace_active && servers.list().is_empty(),
+                empty: show_empty_servers,
+                failed: !server_status().is_empty(),
+                loading: is_loading_servers(),
+                on_retry: move |_| {
+                    if !is_loading_servers() {
+                        info!("retrying server list from workspace error");
+                        server_load_attempt.with_mut(|attempt| *attempt = attempt.saturating_add(1));
                     }
-                }
+                },
+                on_create: move |_| is_add_server_open.set(true),
             }
-            if !host_settings_active && !social_workspace_active && show_empty_servers {
-                EmptyServersPanel {
-                    on_create_server: move |_| is_add_server_open.set(true),
-                }
-            } else if !host_settings_active && !social_workspace_active && !show_empty_servers {
+            if !host_settings_active && !social_workspace_active && !show_empty_servers {
                 for server in servers.list() {
                     ServerInstance {
                         key: "{server.id}",
@@ -361,7 +386,7 @@ pub(crate) fn AppShell() -> Element {
                         on_server_removed: remove_server,
                         on_server_updated: move |server: ServerSummary| {
                             servers.upsert(server);
-                            server_status.set(String::new());
+                            server_load_attempt.with_mut(|attempt| *attempt = attempt.saturating_add(1));
                         },
                         on_open_user_settings: move |_| {
                             info!("opening user settings from server workspace");
@@ -388,7 +413,7 @@ pub(crate) fn AppShell() -> Element {
                         shell_state.set(default_server_shell_state());
                         let server_id = server.id.clone();
                         servers.upsert(server);
-                        server_status.set(String::new());
+                        server_load_attempt.with_mut(|attempt| *attempt = attempt.saturating_add(1));
                         is_add_server_open.set(false);
                         navigator.push(Route::AppServer { server_id });
                     },
@@ -401,7 +426,7 @@ pub(crate) fn AppShell() -> Element {
                         shell_state.set(default_server_shell_state());
                         let server_id = server.id.clone();
                         servers.upsert(server);
-                        server_status.set(String::new());
+                        server_load_attempt.with_mut(|attempt| *attempt = attempt.saturating_add(1));
                         navigator.push(Route::AppServer { server_id });
                     },
                 }

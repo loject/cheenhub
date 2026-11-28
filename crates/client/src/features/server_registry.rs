@@ -92,14 +92,7 @@ impl ServerRegistry {
 
     /// Обновляет подтверждённые назначения ролей текущего пользователя.
     pub(crate) fn set_member_roles(mut self, server_id: &str, role_ids: Vec<String>) {
-        if let Some(server) = self
-            .data
-            .write()
-            .servers
-            .iter_mut()
-            .find(|server| server.id == server_id)
-        {
-            server.member_role_ids = role_ids;
+        if self.data.write().update_member_roles(server_id, role_ids) {
             debug!(%server_id, "updated current user roles in client server registry");
         }
     }
@@ -167,29 +160,32 @@ impl ServerRegistry {
             .unwrap_or_default()
     }
 
-    /// Заменяет реестр после успешной загрузки серверов.
-    pub(crate) fn replace(mut self, servers: Vec<ServerSummary>) {
-        debug!(
-            server_count = servers.len(),
-            "replaced client server registry"
-        );
+    /// Фиксирует поколение реестра перед асинхронной загрузкой каталога.
+    pub(crate) fn catalog_generation(self) -> u64 {
+        self.data.peek().generation
+    }
+
+    /// Применяет каталог только если реестр не изменился с начала запроса.
+    /// Возвращает false при конфликте; вызывающий код должен повторить загрузку.
+    pub(crate) fn replace_if_current(mut self, generation: u64, servers: &[ServerSummary]) -> bool {
         let mut data = self.data.write();
-        for old in &data.servers {
-            if servers
-                .iter()
-                .find(|new| new.id == old.id)
-                .is_none_or(|new| new.roles != old.roles)
-            {
-                self.author_roles.write().invalidate_server(&old.id);
-            }
-        }
-        data.servers = servers;
+        let mut author_roles = self.author_roles.write();
+        let accepted = data.replace_catalog(generation, servers, &mut author_roles);
+        debug!(
+            generation,
+            current_generation = data.generation,
+            server_count = servers.len(),
+            accepted,
+            "completed client server catalog reconciliation"
+        );
+        accepted
     }
 
     /// Добавляет сервер или заменяет его сводку после подтверждённого изменения.
     pub(crate) fn upsert(mut self, server: ServerSummary) {
         debug!(server_id = %server.id, "updated client server registry entry");
         let mut data = self.data.write();
+        data.mark_changed();
         if let Some(saved) = data.servers.iter_mut().find(|saved| saved.id == server.id) {
             if saved.roles != server.roles {
                 self.author_roles.write().invalidate_server(&server.id);
@@ -203,10 +199,9 @@ impl ServerRegistry {
     /// Удаляет сервер после выхода пользователя из него.
     pub(crate) fn remove(mut self, server_id: &str) {
         debug!(%server_id, "removed client server registry entry");
-        self.data
-            .write()
-            .servers
-            .retain(|server| server.id != server_id);
+        let mut data = self.data.write();
+        data.mark_changed();
+        data.servers.retain(|server| server.id != server_id);
         self.author_roles.write().invalidate_server(server_id);
     }
 
@@ -246,9 +241,50 @@ fn with_default_roles(server: &ServerSummary, assigned: &[String], is_owner: boo
 #[derive(Default)]
 struct RegistryData {
     servers: Vec<ServerSummary>,
+    generation: u64,
 }
 
 impl RegistryData {
+    fn mark_changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn replace_catalog(
+        &mut self,
+        generation: u64,
+        servers: &[ServerSummary],
+        author_roles: &mut AuthorRoleCache,
+    ) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        for old in &self.servers {
+            if servers
+                .iter()
+                .find(|new| new.id == old.id)
+                .is_none_or(|new| new.roles != old.roles)
+            {
+                author_roles.invalidate_server(&old.id);
+            }
+        }
+        self.servers = servers.to_vec();
+        self.mark_changed();
+        true
+    }
+
+    fn update_member_roles(&mut self, server_id: &str, role_ids: Vec<String>) -> bool {
+        self.mark_changed();
+        let Some(server) = self
+            .servers
+            .iter_mut()
+            .find(|server| server.id == server_id)
+        else {
+            return false;
+        };
+        server.member_role_ids = role_ids;
+        true
+    }
+
     fn role_color(
         &self,
         server_id: &str,
@@ -275,6 +311,7 @@ impl RegistryData {
     }
 
     fn update_roles(&mut self, server_id: &str, roles: Vec<ServerRoleSummary>) -> bool {
+        self.mark_changed();
         let Some(server) = self
             .servers
             .iter_mut()
@@ -291,176 +328,4 @@ impl RegistryData {
 }
 
 #[cfg(test)]
-mod tests {
-    use cheenhub_contracts::realtime::{ServerRoleKind, ServerRolePermission};
-
-    use super::*;
-
-    fn role(id: &str) -> ServerRoleSummary {
-        ServerRoleSummary {
-            role_id: id.to_owned(),
-            name: id.to_owned(),
-            color: "#94a3b8".to_owned(),
-            kind: ServerRoleKind::Custom,
-            permissions: vec![ServerRolePermission::ManageRooms],
-        }
-    }
-
-    fn server(id: &str) -> ServerSummary {
-        ServerSummary {
-            id: id.to_owned(),
-            name: "Сервер".to_owned(),
-            avatar_url: Some("/avatar.png".to_owned()),
-            is_owner: false,
-            is_member: true,
-            roles: vec![role("old")],
-            member_role_ids: vec!["old".to_owned()],
-        }
-    }
-
-    #[test]
-    fn server_name_lookup_returns_only_the_requested_name() {
-        let mut first = server("one");
-        first.name = "Первый".to_owned();
-        let mut second = server("two");
-        second.name = "Второй".to_owned();
-        let registry = RegistryData {
-            servers: vec![first, second],
-        };
-
-        assert_eq!(registry.name("two"), Some("Второй".to_owned()));
-        assert_eq!(registry.name("missing"), None);
-    }
-
-    #[test]
-    fn saved_roles_replace_stale_roles_without_changing_other_servers_or_metadata() {
-        let original = server("one");
-        let other = server("two");
-        let mut registry = RegistryData {
-            servers: vec![original.clone(), other.clone()],
-        };
-        registry.update_roles("one", vec![role("old"), role("new")]);
-        assert_eq!(registry.servers[0].roles, vec![role("old"), role("new")]);
-        assert_eq!(registry.servers[0].name, original.name);
-        assert_eq!(registry.servers[0].avatar_url, original.avatar_url);
-        assert_eq!(
-            registry.servers[0].member_role_ids,
-            original.member_role_ids
-        );
-        assert_eq!(registry.servers[1], other);
-    }
-
-    #[test]
-    fn deleted_roles_remove_current_user_assignments() {
-        let mut registry = RegistryData {
-            servers: vec![server("one")],
-        };
-        registry.update_roles("one", vec![role("new")]);
-        assert!(registry.servers[0].member_role_ids.is_empty());
-        assert!(!ServerPermissions::from_server(&registry.servers[0]).can_manage_rooms);
-    }
-
-    #[test]
-    fn saved_permission_changes_apply_to_an_existing_assignment() {
-        let mut registry = RegistryData {
-            servers: vec![server("one")],
-        };
-        assert!(ServerPermissions::from_server(&registry.servers[0]).can_manage_rooms);
-        let mut edited = role("old");
-        edited.permissions.clear();
-        registry.update_roles("one", vec![edited]);
-        assert_eq!(registry.servers[0].member_role_ids, vec!["old"]);
-        assert!(!ServerPermissions::from_server(&registry.servers[0]).can_manage_rooms);
-    }
-
-    #[test]
-    fn role_response_for_an_unavailable_server_does_not_create_an_entry() {
-        let mut registry = RegistryData {
-            servers: vec![server("one")],
-        };
-        assert!(!registry.update_roles("unavailable", vec![role("new")]));
-        assert_eq!(registry.servers, vec![server("one")]);
-    }
-
-    #[test]
-    fn nickname_colors_use_server_role_order_and_cached_author_assignments() {
-        let mut server = server("server");
-        let mut owner = role("owner");
-        owner.kind = ServerRoleKind::Owner;
-        owner.color = "#facc15".to_owned();
-        let mut higher = role("higher");
-        higher.color = "#ef4444".to_owned();
-        let mut lower = role("lower");
-        lower.color = "#22c55e".to_owned();
-        let mut member = role("member");
-        member.kind = ServerRoleKind::Member;
-        member.color = "#94a3b8".to_owned();
-        server.roles = vec![owner, higher, lower, member];
-        let registry = RegistryData {
-            servers: vec![server],
-        };
-        let mut cache = AuthorRoleCache::default();
-        cache.set_user("server", "owner-user", vec!["owner".to_owned()]);
-        cache.set_user(
-            "server",
-            "member-user",
-            vec!["lower".to_owned(), "higher".to_owned()],
-        );
-        cache.set_user("server", "plain-user", vec!["member".to_owned()]);
-
-        assert_eq!(
-            registry
-                .role_color("server", "owner-user", &cache)
-                .as_deref(),
-            Some("#facc15")
-        );
-        assert_eq!(
-            registry
-                .role_color("server", "member-user", &cache)
-                .as_deref(),
-            Some("#ef4444")
-        );
-        assert_eq!(
-            registry
-                .role_color("server", "plain-user", &cache)
-                .as_deref(),
-            Some("#94a3b8")
-        );
-        assert_eq!(registry.role_color("server", "server", &cache), None);
-        assert_eq!(registry.role_color("server", "unknown-user", &cache), None);
-        assert_eq!(registry.role_color("unknown", "plain-user", &cache), None);
-    }
-
-    #[test]
-    fn default_roles_include_owner_even_without_membership_row() {
-        let mut server = server("server");
-        let mut owner = role("owner");
-        owner.kind = ServerRoleKind::Owner;
-        let mut member = role("member");
-        member.kind = ServerRoleKind::Member;
-        server.roles = vec![owner, member];
-        assert_eq!(
-            with_default_roles(&server, &[], true),
-            vec!["owner", "member"]
-        );
-        assert_eq!(with_default_roles(&server, &[], false), vec!["member"]);
-    }
-
-    #[test]
-    fn removed_member_immediately_loses_cached_role_color() {
-        let registry = RegistryData {
-            servers: vec![server("server")],
-        };
-        let mut cache = AuthorRoleCache::default();
-        cache.set_user("server", "removed", vec!["old".to_owned()]);
-        cache.set_user("server", "remaining", vec!["old".to_owned()]);
-        cache.invalidate_user("server", "removed");
-        assert_eq!(registry.role_color("server", "removed", &cache), None);
-        assert_eq!(
-            registry
-                .role_color("server", "remaining", &cache)
-                .as_deref(),
-            Some("#94a3b8")
-        );
-    }
-}
+mod tests;

@@ -3,8 +3,8 @@
 use cheenhub_contracts::rest::ServerRoomKind;
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel,
-    PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
+    IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -22,10 +22,23 @@ pub(super) async fn insert_server_room(
     write_access: ServerRoomWriteAccess,
 ) -> anyhow::Result<ServerRoom> {
     let transaction = database.begin().await?;
+    let room = insert_room(&transaction, server_id, name, kind, write_access).await?;
+    transaction.commit().await?;
+    Ok(room)
+}
+
+/// Добавляет комнату и её права на записи в транзакции вызывающей стороны.
+pub(super) async fn insert_room(
+    transaction: &impl ConnectionTrait,
+    server_id: &Uuid,
+    name: String,
+    kind: ServerRoomKind,
+    write_access: ServerRoomWriteAccess,
+) -> anyhow::Result<ServerRoom> {
     let position = server_rooms::Entity::find()
         .filter(server_rooms::Column::ServerId.eq(*server_id))
         .order_by_desc(server_rooms::Column::Position)
-        .one(&transaction)
+        .one(transaction)
         .await?
         .map(|room| room.position.saturating_add(1))
         .unwrap_or(0);
@@ -40,9 +53,8 @@ pub(super) async fn insert_server_room(
         created_at: Set(now),
         updated_at: Set(now),
     };
-    let model = active.insert(&transaction).await?;
-    replace_write_roles(&transaction, model.id, &write_access.role_ids).await?;
-    transaction.commit().await?;
+    let model = active.insert(transaction).await?;
+    replace_write_roles(transaction, model.id, &write_access.role_ids).await?;
 
     server_room_from_model(model, write_access.role_ids)
 }

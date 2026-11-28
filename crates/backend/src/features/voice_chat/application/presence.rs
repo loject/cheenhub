@@ -145,7 +145,33 @@ pub(crate) async fn disconnect_realtime_stream(state: &AppState, realtime_stream
 pub(crate) async fn remove_deleted_server(state: &AppState, server_id: Uuid) {
     let removed = state.voice_presence_store.remove_server(&server_id).await;
     tracing::info!(%server_id, removed_presences = removed.len(), "removed voice presence for deleted server");
-    notify_removed_presences(state, removed).await;
+    notify_removed_presences(state, &removed).await;
+}
+
+/// Отозванные голосовые подключения, ожидающие сетевых уведомлений.
+pub(crate) struct DepartedMemberVoice(Vec<VoicePresence>);
+
+/// Отзывает голосовой доступ ушедшего участника до подтверждения изменения членства.
+///
+/// Вызывающий код удерживает замок голосового входа на сервер до завершения отзыва.
+pub(crate) async fn revoke_departed_member(
+    state: &AppState,
+    server_id: Uuid,
+    user_id: Uuid,
+) -> DepartedMemberVoice {
+    let removed = state
+        .voice_presence_store
+        .remove_server_member(&user_id, &server_id)
+        .await;
+    tracing::debug!(%server_id, %user_id, removed_presences = removed.len(), "revoked voice routes for departed server member");
+    DepartedMemberVoice(removed)
+}
+
+/// Публикует отзыв старым подключениям и обновляет список участников затронутых комнат.
+pub(crate) async fn publish_departed_member(state: &AppState, removed: DepartedMemberVoice) {
+    let DepartedMemberVoice(removed) = removed;
+    notify_removed_presences(state, &removed).await;
+    fanout_removed_rooms(state, removed, None).await;
 }
 
 /// Завершает медиаприсутствие удалённой комнаты, сохраняя подключения остальных комнат.
@@ -155,11 +181,18 @@ pub(crate) async fn remove_deleted_room(state: &AppState, server_id: Uuid, room_
         .remove_server_room(&server_id, &room_id)
         .await;
     tracing::info!(%server_id, %room_id, removed_presences = removed.len(), "removed voice presence for deleted room");
-    notify_removed_presences(state, removed).await;
+    notify_removed_presences(state, &removed).await;
 }
 
-async fn notify_removed_presences(state: &AppState, removed: Vec<VoicePresence>) {
+async fn notify_removed_presences(state: &AppState, removed: &[VoicePresence]) {
     for presence in removed {
+        if state
+            .voice_presence_store
+            .presence_for_stream(&presence.realtime_stream_id, &presence.user_id)
+            .is_some_and(|current| current.target() == presence.target())
+        {
+            continue;
+        }
         state
             .realtime_hub
             .fanout_to_streams(

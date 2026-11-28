@@ -109,6 +109,8 @@ pub(super) fn state_with_mailer() -> (AppState, Arc<TestAuthMailer>) {
         ),
         host_logs: Arc::new(crate::telemetry::HostLogHub::default()),
         server_store: Arc::new(InMemoryServerStore::default()),
+        layout_store: Arc::new(Default::default()),
+        layout_admission: Arc::new(Default::default()),
         subscription_store: Arc::new(InMemoryServerSubscriptionStore::default()),
         server_quality_changes: Arc::new(Default::default()),
         social_store: Arc::new(InMemorySocialStore::default()),

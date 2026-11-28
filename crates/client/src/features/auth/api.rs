@@ -141,10 +141,15 @@ pub(crate) fn has_tokens() -> bool {
 }
 
 /// Загружает текущего аутентифицированного пользователя, обновляя access token при необходимости.
+///
+/// Каждый запрос профиля имеет дедлайн. Обновление сессии выполняется
+/// по штатным правилам ротации токенов.
 pub(crate) async fn current_user() -> Result<AuthUser, String> {
+    const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
     let access_token = fresh_access_token().await?;
     let response = get("/auth/me")
         .header("Authorization", &format!("Bearer {access_token}"))
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(|_| NETWORK_ERROR_MESSAGE.to_owned())?;
@@ -153,6 +158,7 @@ pub(crate) async fn current_user() -> Result<AuthUser, String> {
         let access_token = refresh_access_token().await?;
         return get("/auth/me")
             .header("Authorization", &format!("Bearer {access_token}"))
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await
             .map_err(|_| NETWORK_ERROR_MESSAGE.to_owned())?
@@ -207,6 +213,22 @@ pub(crate) async fn fresh_access_token() -> Result<String, String> {
     }
 
     refresh_access_token().await
+}
+
+/// Возвращает действительный токен именно для владельца вызывающей оболочки.
+///
+/// При смене аккаунта в другом окне не разрешает выполнить запрос от имени
+/// нового пользователя из старого компонента, даже после обновления JWT.
+pub(crate) async fn fresh_access_token_for_user(user_id: &str) -> Result<String, String> {
+    let token = fresh_access_token().await?;
+    let key = jwt::load_verification_key()
+        .await
+        .map_err(|error| error.to_string())?;
+    jwt::verify_for_user(&token, &key, user_id).map_err(|error| {
+        tracing::warn!(%error, "rejected access token for a different application identity");
+        "Сессия изменилась. Открой приложение заново.".to_owned()
+    })?;
+    Ok(token)
 }
 
 /// Результат завершения OAuth, возвращаемый auth API.

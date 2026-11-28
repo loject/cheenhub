@@ -270,9 +270,28 @@ pub(crate) async fn kick_server_member(
     owner_user_id: &Uuid,
     request: KickServerMember,
 ) -> Result<ServerMemberKicked, ServerError> {
+    let permit = super::support::reserve_membership(state, *owner_user_id)?;
+    let state = state.clone();
+    let owner_user_id = *owner_user_id;
+    // После начала изменения членства синхронизация не зависит от отмены запроса.
+    let (completed, result) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let result = kick_server_member_membership(&state, &owner_user_id, request).await;
+        super::support::complete_departure(&state, completed, result).await;
+    });
+    result.await.map_err(anyhow::Error::from)?
+}
+
+async fn kick_server_member_membership(
+    state: &AppState,
+    owner_user_id: &Uuid,
+    request: KickServerMember,
+) -> Result<super::support::MembershipDeparture<ServerMemberKicked>, ServerError> {
     let server_id = parse_server_id(request.server_id)?;
     let target_user_id = Uuid::parse_str(&request.user_id)
         .map_err(|_| ServerError::BadRequest("Пользователь не найден.".to_owned()))?;
+    let voice_join_guard = state.server_quality_changes.lock(server_id).await;
     let server = owned_server(state, &server_id, owner_user_id).await?;
     if server.owner_user_id == target_user_id {
         return Err(ServerError::BadRequest(
@@ -293,17 +312,23 @@ pub(crate) async fn kick_server_member(
 
     let excluded_until = exclusion_deadline(request.exclusion_duration_seconds)?;
     if let Some(expires_at) = excluded_until {
+        if !state
+            .server_store
+            .exclude_server_member(&server.id, &target_user_id, owner_user_id, expires_at)
+            .await
+            .map_err(ServerError::Internal)?
+        {
+            return Err(ServerError::BadRequest(
+                "Пользователь уже не состоит на сервере.".to_owned(),
+            ));
+        }
+    } else {
         state
             .server_store
-            .insert_server_member_exclusion(&server.id, &target_user_id, owner_user_id, expires_at)
+            .leave_server(&server.id, &target_user_id)
             .await
             .map_err(ServerError::Internal)?;
     }
-    state
-        .server_store
-        .leave_server(&server.id, &target_user_id)
-        .await
-        .map_err(ServerError::Internal)?;
 
     tracing::info!(
         server_id = %server.id,
@@ -312,11 +337,16 @@ pub(crate) async fn kick_server_member(
         "kicked server member"
     );
 
-    Ok(ServerMemberKicked {
-        server_id: server.id.to_string(),
-        user_id: target_user_id.to_string(),
-        excluded_until: excluded_until.map(|value| value.to_rfc3339()),
-    })
+    Ok((
+        ServerMemberKicked {
+            server_id: server.id.to_string(),
+            user_id: target_user_id.to_string(),
+            excluded_until: excluded_until.map(|value| value.to_rfc3339()),
+        },
+        server.id,
+        target_user_id,
+        voice_join_guard,
+    ))
 }
 
 fn exclusion_deadline(seconds: Option<u64>) -> Result<Option<chrono::DateTime<Utc>>, ServerError> {

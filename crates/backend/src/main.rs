@@ -19,6 +19,7 @@ type Stores = (
     Arc<dyn features::auth::infrastructure::AuthStore>,
     Arc<dyn features::host_settings::infrastructure::HostSettingsStore>,
     Arc<dyn features::servers::infrastructure::ServerStore>,
+    Arc<features::server_layout::infrastructure::LayoutStore>,
     Arc<dyn features::server_subscriptions::infrastructure::ServerSubscriptionStore>,
     Arc<dyn features::social::infrastructure::SocialStore>,
     Arc<dyn features::text_chat::infrastructure::TextChatStore>,
@@ -78,6 +79,7 @@ async fn main() -> anyhow::Result<()> {
         auth_store,
         host_settings_store,
         server_store,
+        layout_store,
         subscription_store,
         social_store,
         text_chat_store,
@@ -92,6 +94,13 @@ async fn main() -> anyhow::Result<()> {
             ));
             tokio::spawn(features::auth::application::run_desktop_oauth_cleanup(
                 auth_store.clone(),
+            ));
+            let layout_store = Arc::new(
+                features::server_layout::infrastructure::LayoutStore::postgres(database.clone())
+                    .await?,
+            );
+            tokio::spawn(features::server_layout::run_receipt_cleanup(
+                layout_store.clone(),
             ));
             let fcm = match config.fcm_service_account_path.as_deref() {
                 Some(path) => {
@@ -129,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
                 Arc::new(features::servers::infrastructure::PostgresServerStore::new(
                     database.clone(),
                 )),
+                layout_store,
                 Arc::new(features::server_subscriptions::infrastructure::PostgresServerSubscriptionStore::new(
                     database.clone(),
                 )),
@@ -161,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
                     features::host_settings::infrastructure::InMemoryHostSettingsStore::default(),
                 ),
                 Arc::new(features::servers::infrastructure::InMemoryServerStore::default()),
+                Arc::new(Default::default()),
                 Arc::new(features::server_subscriptions::infrastructure::InMemoryServerSubscriptionStore::default()),
                 Arc::new(features::social::infrastructure::InMemorySocialStore::default()),
                 Arc::new(features::text_chat::infrastructure::InMemoryTextChatStore::default()),
@@ -206,6 +217,8 @@ async fn main() -> anyhow::Result<()> {
         host_metrics: host_metrics.clone(),
         host_logs,
         server_store,
+        layout_store,
+        layout_admission: Arc::new(Default::default()),
         subscription_store,
         server_quality_changes: Arc::new(Default::default()),
         social_store,

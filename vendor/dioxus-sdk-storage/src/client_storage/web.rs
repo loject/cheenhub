@@ -19,6 +19,18 @@ use crate::{
 #[derive(Clone)]
 pub struct LocalStorage;
 
+impl LocalStorage {
+    /// Записывает независимую запись без паники при отказе браузерного хранилища.
+    /// Не уведомляет локальных подписчиков; предназначено для необязательного кеша.
+    ///
+    /// # Errors
+    /// Хранилище недоступно или исчерпана его квота.
+    pub fn try_set<T: Serialize>(key: String, value: &T) -> Result<(), String> {
+        let storage = get_storage_by_type(WebStorageType::Local).ok_or_else(|| "local storage unavailable".to_owned())?;
+        storage.set_item(&key, &serde_to_string(value)).map_err(|error| format!("{error:?}"))
+    }
+}
+
 impl StorageBacking for LocalStorage {
     type Key = String;
 

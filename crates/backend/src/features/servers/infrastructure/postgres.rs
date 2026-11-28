@@ -5,7 +5,7 @@ use cheenhub_contracts::rest::ServerRoomKind;
 use chrono::{DateTime, Utc};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel,
-    PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, Set,
 };
 
 use uuid::Uuid;
@@ -35,6 +35,22 @@ impl PostgresServerStore {
 
 #[async_trait]
 impl ServerStore for PostgresServerStore {
+    async fn create_server(
+        &self,
+        owner_user_id: &Uuid,
+        name: String,
+        initial_room_name: String,
+    ) -> anyhow::Result<Server> {
+        super::postgres_system_accounts::create_server(
+            &self.database,
+            owner_user_id,
+            name,
+            initial_room_name,
+        )
+        .await
+    }
+
+    #[cfg(test)]
     async fn insert_server(&self, owner_user_id: &Uuid, name: String) -> anyhow::Result<Server> {
         super::postgres_system_accounts::insert_server(&self.database, owner_user_id, name).await
     }
@@ -151,26 +167,9 @@ impl ServerStore for PostgresServerStore {
         &self,
         server_id: &Uuid,
         owner_user_id: &Uuid,
-    ) -> anyhow::Result<bool> {
-        // Комнаты, сообщения, участники, приглашения и роли удаляются каскадом по внешним ключам.
-        let transaction = self.database.begin().await?;
-        let result = servers::Entity::delete_many()
-            .filter(servers::Column::Id.eq(*server_id))
-            .filter(servers::Column::OwnerUserId.eq(*owner_user_id))
-            .exec(&transaction)
-            .await?;
-
-        if result.rows_affected == 0 {
-            return Ok(false);
-        }
-        if !crate::features::auth::infrastructure::system_account::delete(&transaction, *server_id)
-            .await?
-        {
-            anyhow::bail!("deleted server {server_id} had no system account");
-        }
-        transaction.commit().await?;
-
-        Ok(true)
+    ) -> anyhow::Result<Option<Vec<Uuid>>> {
+        super::postgres_deletion::delete_owned_server(&self.database, server_id, owner_user_id)
+            .await
     }
 
     async fn insert_server_invite(
@@ -293,6 +292,7 @@ impl ServerStore for PostgresServerStore {
             .map(Into::into))
     }
 
+    #[cfg(test)]
     async fn insert_server_member(
         &self,
         server_id: &Uuid,
@@ -320,14 +320,14 @@ impl ServerStore for PostgresServerStore {
         super::postgres_members::leave_server(&self.database, server_id, user_id).await
     }
 
-    async fn insert_server_member_exclusion(
+    async fn exclude_server_member(
         &self,
         server_id: &Uuid,
         user_id: &Uuid,
         initiator_user_id: &Uuid,
         expires_at: DateTime<Utc>,
-    ) -> anyhow::Result<ServerMemberExclusion> {
-        super::postgres_members::insert_server_member_exclusion(
+    ) -> anyhow::Result<bool> {
+        super::postgres_members::exclude_server_member(
             &self.database,
             server_id,
             user_id,

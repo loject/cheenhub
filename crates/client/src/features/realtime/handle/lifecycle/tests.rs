@@ -94,6 +94,7 @@ fn runtime_consumes_manual_reconnect_and_closes_fallback_session() {
                 &realtime,
                 quality,
                 &mut requests,
+                "expected-user",
             )
             .now_or_never(),
             Some(())

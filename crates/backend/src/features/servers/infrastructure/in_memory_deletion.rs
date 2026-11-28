@@ -6,22 +6,31 @@ use super::in_memory::InMemoryState;
 
 /// Удаляет сервер вместе с комнатами, участниками, приглашениями и ролями.
 ///
-/// Возвращает `false`, если сервера с таким идентификатором и владельцем нет,
-/// чтобы вызывающий код отличал отсутствие сервера от успешного удаления.
+/// Возвращает владельца и активных участников под той же блокировкой,
+/// либо None, если сервер не найден или принадлежит другому пользователю.
 pub(super) fn delete_owned_server(
     state: &mut InMemoryState,
     server_id: &Uuid,
     owner_user_id: &Uuid,
-) -> bool {
-    let Some(index) = state
+) -> Option<Vec<Uuid>> {
+    let index = state
         .servers
         .iter()
-        .position(|server| server.id == *server_id && server.owner_user_id == *owner_user_id)
-    else {
-        return false;
-    };
+        .position(|server| server.id == *server_id && server.owner_user_id == *owner_user_id)?;
 
+    let mut affected_users = state
+        .members
+        .iter()
+        .filter(|member| member.server_id == *server_id && member.left_at.is_none())
+        .map(|member| member.user_id)
+        .collect::<Vec<_>>();
+    affected_users.push(*owner_user_id);
+    affected_users.sort_unstable();
+    affected_users.dedup();
     state.servers.remove(index);
+    state
+        .system_accounts
+        .retain(|account| account.id != *server_id);
     // Приглашения удаляются вместе с их использованиями: без приглашения строка
     // использования не может указать, по какой ссылке пришёл участник.
     let invite_ids = state
@@ -48,5 +57,8 @@ pub(super) fn delete_owned_server(
         .member_roles
         .retain(|(member_server_id, _, _, _)| *member_server_id != *server_id);
 
-    true
+    Some(affected_users)
 }
+
+#[cfg(test)]
+mod tests;

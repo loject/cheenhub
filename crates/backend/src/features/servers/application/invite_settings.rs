@@ -90,11 +90,30 @@ pub(crate) async fn kick_server_invite_member(
     owner_user_id: &Uuid,
     request: KickServerInviteMember,
 ) -> Result<ServerInviteMemberKicked, ServerError> {
+    let permit = super::support::reserve_membership(state, *owner_user_id)?;
+    let state = state.clone();
+    let owner_user_id = *owner_user_id;
+    // После начала изменения членства синхронизация не зависит от отмены запроса.
+    let (completed, result) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let result = kick_server_invite_member_membership(&state, &owner_user_id, request).await;
+        super::support::complete_departure(&state, completed, result).await;
+    });
+    result.await.map_err(anyhow::Error::from)?
+}
+
+async fn kick_server_invite_member_membership(
+    state: &AppState,
+    owner_user_id: &Uuid,
+    request: KickServerInviteMember,
+) -> Result<super::support::MembershipDeparture<ServerInviteMemberKicked>, ServerError> {
     let server_id = parse_server_id(request.server_id)?;
     let invite_id = Uuid::parse_str(&request.invite_code)
         .map_err(|_| ServerError::BadRequest("Приглашение не найдено.".to_owned()))?;
     let target_user_id = Uuid::parse_str(&request.user_id)
         .map_err(|_| ServerError::BadRequest("Пользователь не найден.".to_owned()))?;
+    let voice_join_guard = state.server_quality_changes.lock(server_id).await;
     let server = owned_server(state, &server_id, owner_user_id).await?;
     if server.owner_user_id == target_user_id {
         return Err(ServerError::BadRequest(
@@ -149,11 +168,16 @@ pub(crate) async fn kick_server_invite_member(
         "kicked server invite member"
     );
 
-    Ok(ServerInviteMemberKicked {
-        server_id: server.id.to_string(),
-        invite_code: invite.id.to_string(),
-        user_id: target_user_id.to_string(),
-    })
+    Ok((
+        ServerInviteMemberKicked {
+            server_id: server.id.to_string(),
+            invite_code: invite.id.to_string(),
+            user_id: target_user_id.to_string(),
+        },
+        server.id,
+        target_user_id,
+        voice_join_guard,
+    ))
 }
 
 async fn invite_links(

@@ -35,6 +35,7 @@ mod invite_permissions;
 mod invite_settings;
 mod invites;
 mod members_settings;
+mod membership_cancellation;
 mod own_invite_links;
 mod role_management;
 mod rooms_and_list;
@@ -60,6 +61,8 @@ fn state_with_store(server_store: Arc<InMemoryServerStore>) -> AppState {
         ),
         host_logs: Arc::new(crate::telemetry::HostLogHub::default()),
         server_store,
+        layout_store: Arc::new(Default::default()),
+        layout_admission: Arc::new(Default::default()),
         subscription_store: Arc::new(InMemoryServerSubscriptionStore::default()),
         server_quality_changes: Arc::new(Default::default()),
         social_store: Arc::new(InMemorySocialStore::default()),

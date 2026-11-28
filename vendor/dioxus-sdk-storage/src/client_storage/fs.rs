@@ -30,28 +30,78 @@ static LOCATION: OnceLock<std::path::PathBuf> = OnceLock::new();
 
 /// Set a value in the configured storage location using the key as the file name.
 fn set<T: Serialize>(key: String, value: &T) {
+    write_value(key, value).unwrap();
+}
+
+fn write_value<T: Serialize>(key: String, value: &T) -> std::io::Result<()> {
     let as_str = serde_to_string(value);
-    let path = LOCATION
-        .get()
-        .expect("Call the set_dir macro before accessing persistant data");
-    std::fs::create_dir_all(path).unwrap();
+    let path = LOCATION.get().ok_or_else(|| std::io::Error::other("storage directory is not configured"))?;
+    std::fs::create_dir_all(path)?;
     let file_path = path.join(key);
-    let mut file = std::fs::File::create(file_path).unwrap();
-    file.write_all(as_str.as_bytes()).unwrap();
+    let mut file = std::fs::File::create(file_path)?;
+    file.write_all(as_str.as_bytes())
 }
 
 /// Get a value from the configured storage location using the key as the file name.
 fn get<T: DeserializeOwned>(key: &str) -> Option<T> {
-    let path = LOCATION
-        .get()
-        .expect("Call the set_dir macro before accessing persistant data")
-        .join(key);
+    let path = LOCATION.get()?.join(key);
     let s = std::fs::read_to_string(path).ok()?;
     try_serde_from_string(&s)
 }
 
 #[derive(Clone)]
 pub struct LocalStorage;
+
+impl LocalStorage {
+    /// Выполняет операцию под межпроцессной блокировкой без ожидания занятого ключа.
+    /// Возвращает None, если другая транзакция удерживает блокировку.
+    ///
+    /// # Errors
+    /// Каталог не настроен или файловая система отказала в блокировке.
+    pub fn try_with_lock<T>(key: &str, operation: impl FnOnce() -> T) -> Result<Option<T>, String> {
+        let directory = LOCATION.get().ok_or_else(|| "storage directory is not configured".to_owned())?;
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(key)).map_err(|error| error.to_string())?;
+        match file.try_lock() {
+            Ok(()) => {},
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        }
+        let result = operation();
+        drop(file);
+        Ok(Some(result))
+    }
+
+    /// Записывает независимую запись без паники при ошибке файловой системы.
+    /// Не уведомляет подписчиков; предназначено для необязательного кеша.
+    ///
+    /// # Errors
+    /// Каталог не настроен или запись файла не удалась.
+    pub fn try_set<T: Serialize>(key: String, value: &T) -> Result<(), String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let result = (|| -> std::io::Result<()> {
+            let directory = LOCATION.get().ok_or_else(|| std::io::Error::other("storage directory is not configured"))?;
+            std::fs::create_dir_all(directory)?;
+            let target = directory.join(key);
+            let temporary = loop {
+                let path = directory.join(format!(".cache-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                    Ok(file) => break (path, file),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                }
+            };
+            let (path, mut file) = temporary;
+            let result = file.write_all(serde_to_string(value).as_bytes());
+            drop(file);
+            let result = result.and_then(|()| std::fs::rename(&path, target));
+            if result.is_err() { let _ = std::fs::remove_file(path); }
+            result
+        })();
+        result.map_err(|error| error.to_string())
+    }
+}
 
 impl StorageBacking for LocalStorage {
     type Key = String;

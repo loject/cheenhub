@@ -80,6 +80,10 @@ pub(crate) struct AppState {
     pub(crate) host_logs: Arc<HostLogHub>,
     /// Бэкенд хранения серверов.
     pub(crate) server_store: Arc<dyn ServerStore>,
+    /// Персональные конфигурации порядка серверов.
+    pub(crate) layout_store: Arc<crate::features::server_layout::infrastructure::LayoutStore>,
+    /// Общий допуск операций раскладки и изменений членства.
+    pub(crate) layout_admission: Arc<crate::features::server_layout::LayoutAdmission>,
     /// Бэкенд хранения подписок сервера.
     pub(crate) subscription_store: Arc<dyn ServerSubscriptionStore>,
     /// Очередь сохранения и публикации изменений качества по серверу.

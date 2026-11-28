@@ -1,6 +1,68 @@
 use super::*;
 
 #[tokio::test]
+#[ignore = "Нужна отдельная PostgreSQL cheenhub_layout_test с миграциями и CHEENHUB_LAYOUT_TEST_DATABASE_URL. Запускать отдельно."]
+async fn initial_room_failure_rolls_back_server_creation() {
+    use crate::features::auth::infrastructure::PostgresAuthStore;
+    use crate::features::servers::infrastructure::PostgresServerStore;
+    use sea_orm::ConnectionTrait;
+
+    let url = std::env::var("CHEENHUB_LAYOUT_TEST_DATABASE_URL").unwrap();
+    assert_eq!(
+        url::Url::parse(&url).unwrap().path(),
+        "/cheenhub_layout_test"
+    );
+    let db = sea_orm::Database::connect(url).await.unwrap();
+    let current_database = db
+        .query_one_raw(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            "SELECT current_database() AS name".to_owned(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        current_database.try_get::<String>("", "name").unwrap(),
+        "cheenhub_layout_test"
+    );
+    let mut state = state();
+    state.auth_store = Arc::new(PostgresAuthStore::new(db.clone()));
+    state.server_store = Arc::new(PostgresServerStore::new(db.clone()));
+    let marker = Uuid::new_v4().simple().to_string();
+    let owner = auth_application::register(
+        &state,
+        RegisterRequest {
+            nickname: format!("layout_{}", &marker[..16]),
+            email: format!("{marker}@example.test"),
+            password: "password123".into(),
+            accepts_terms: true,
+            accepts_personal_data: true,
+        },
+    )
+    .await
+    .unwrap();
+    db.execute_unprepared(
+        "ALTER TABLE server_rooms ADD CONSTRAINT test_reject_initial_room CHECK (name <> 'общий') NOT VALID",
+    ).await.unwrap();
+
+    let result = create(
+        &state,
+        &owner.access_token,
+        CreateServerRequest {
+            name: "Проверка отката".into(),
+        },
+    )
+    .await;
+    db.execute_unprepared("ALTER TABLE server_rooms DROP CONSTRAINT test_reject_initial_room")
+        .await
+        .unwrap();
+    let catalog = list(&state, &owner.access_token).await.unwrap();
+
+    assert!(matches!(result, Err(ServerError::Internal(_))));
+    assert!(catalog.servers.is_empty(), "{:?}", catalog.servers);
+}
+
+#[tokio::test]
 async fn creates_and_lists_servers_for_current_user() {
     let state = state();
     let auth = auth_application::register(

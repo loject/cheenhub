@@ -11,8 +11,12 @@ use super::voice_connected_badge::VoiceConnectedBadge;
 pub(crate) fn ServerRailButton(
     server: ServerSummary,
     active: bool,
+    /// Исключает выбор сервера в локальном read-only представлении.
+    disabled: bool,
     voice_connected: bool,
     on_select_server: EventHandler<String>,
+    /// Позволяет владельцу списка получить кнопку для восстановления фокуса.
+    onmounted: Option<EventHandler<MountedEvent>>,
 ) -> Element {
     let button_class = if active {
         "transition-[background,border-color,color,transform,opacity] duration-150 hover:-translate-y-px relative flex h-12 w-12 items-center justify-center rounded-2xl border border-accent/40 bg-accent text-sm font-semibold text-white"
@@ -30,20 +34,18 @@ pub(crate) fn ServerRailButton(
         button {
             r#type: "button",
             class: button_class,
+            disabled,
             "aria-label": accessible_label.clone(),
             title: accessible_label,
+            onmounted: move |event| { if let Some(handler) = onmounted { handler.call(event); } },
             onclick: move |_| on_select_server.call(server_id.clone()),
-            if active {
-                span { class: "absolute -left-3 h-7 w-1 rounded-r-full bg-accent" }
-            }
+            span { class: "server-layout-selection absolute -left-3 h-7 w-1 rounded-r-full bg-accent", "data-selected": "{active}", "aria-hidden": "true" }
             ServerAvatar {
                 name: server.name.clone(),
                 avatar_url: server.avatar_url.clone(),
-                class: "flex h-full w-full items-center justify-center overflow-hidden rounded-2xl text-sm font-semibold".to_owned(),
+                class: "server-layout-server-avatar flex h-full w-full items-center justify-center overflow-hidden rounded-2xl text-sm font-semibold".to_owned(),
             }
-            if voice_connected {
-                VoiceConnectedBadge {}
-            }
+            VoiceConnectedBadge { visible: voice_connected }
         }
     }
 }

@@ -8,14 +8,16 @@ use crate::features::landing::components::logo_icon::LogoIcon;
 use crate::features::voice_chat::{VoiceConnectionHandle, VoiceRoomTargetKind};
 
 use super::server_list_error::ServerListError;
-use super::server_rail_button::ServerRailButton;
 use super::voice_connected_badge::VoiceConnectedBadge;
 use crate::features::landing::components::download_dropdown::DownloadDropdown;
+use crate::features::server_layout::ServerLayoutList;
 
 /// Renders the server switcher rail.
 #[component]
 pub(crate) fn ServerRail(
     servers: Vec<ServerSummary>,
+    /// Отметка начала последней успешной загрузки каталога.
+    catalog_observation: Option<crate::features::server_layout::CatalogObservation>,
     active_server_id: Option<String>,
     social_active: bool,
     host_settings_active: bool,
@@ -46,6 +48,9 @@ pub(crate) fn ServerRail(
         use_storage::<LocalStorage, bool>("cheenhub.app.show_empty_server_hint".to_owned(), || {
             true
         });
+    let offline = servers.is_empty() && !status.is_empty();
+    let show_loading = servers.is_empty() && is_loading && !offline;
+    let show_empty = servers.is_empty() && !is_loading && status.is_empty();
     let list_class = if !is_loading && servers.is_empty() {
         "space-y-2 overflow-visible pb-3"
     } else {
@@ -56,10 +61,11 @@ pub(crate) fn ServerRail(
     } else {
         "relative mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-100 text-zinc-950 transition-[background,border-color,color,transform,opacity] duration-150 hover:-translate-y-px hover:border-blue-400/30 hover:bg-blue-50"
     };
+    // Размытие фона не должно создавать containing block для fixed-слоёв списка.
     let rail_class = if download_menu_open() {
-        "server-rail relative z-[1000] flex w-[76px] shrink-0 flex-col overflow-visible border-r border-zinc-800/80 bg-zinc-950/85 p-3 backdrop-blur-xl"
+        "server-rail relative z-[1000] flex w-[76px] shrink-0 flex-col overflow-visible border-r border-zinc-800/80 p-3 before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-zinc-950/85 before:backdrop-blur-xl before:content-['']"
     } else {
-        "server-rail relative z-[90] flex w-[76px] shrink-0 flex-col overflow-visible border-r border-zinc-800/80 bg-zinc-950/85 p-3 backdrop-blur-xl"
+        "server-rail relative z-[90] flex w-[76px] shrink-0 flex-col overflow-visible border-r border-zinc-800/80 p-3 before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-zinc-950/85 before:backdrop-blur-xl before:content-['']"
     };
 
     rsx! {
@@ -84,17 +90,20 @@ pub(crate) fn ServerRail(
                 },
                 onclick: move |_| on_open_social.call(()),
                 LogoIcon { class_name: "h-7 w-7" }
-                if direct_call_connected {
-                    VoiceConnectedBadge {}
-                }
+                VoiceConnectedBadge { visible: direct_call_connected }
             }
+            div { class: "server-layout-flow", "data-open": "{show_loading || show_empty}", "inert": (!(show_loading || show_empty)).then_some(""), "aria-hidden": !(show_loading || show_empty),
+            div { class: "server-layout-flow-clip",
             div { class: list_class,
-                if is_loading {
+                div { class: "server-layout-flow", "data-open": "{show_loading}", "aria-hidden": !show_loading,
+                    div { class: "server-layout-flow-clip",
                     div { class: "flex h-12 w-12 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-900/60 text-[11px] font-semibold text-zinc-500",
                         "…"
                     }
-                } else if servers.is_empty() && status.is_empty() {
-                    div { class: "relative",
+                    }
+                }
+                div { class: "server-layout-flow", "data-open": "{show_empty}", "inert": (!show_empty).then_some(""), "aria-hidden": !show_empty,
+                    div { class: "server-layout-flow-clip relative",
                         button {
                             r#type: "button",
                             class: "flex h-12 w-12 items-center justify-center rounded-2xl border border-dashed border-accent/35 bg-accent/10 text-accent transition-[background,border-color,color,transform,opacity] duration-150 hover:-translate-y-px hover:border-accent/55 hover:bg-accent/15",
@@ -104,8 +113,7 @@ pub(crate) fn ServerRail(
                                 path { stroke_linecap: "round", stroke_linejoin: "round", d: "M12 5v14m-7-7h14" }
                             }
                         }
-                        if show_empty_server_hint() {
-                            div { class: "pointer-events-none absolute left-[calc(100%+12px)] top-0 z-[80] w-[230px] rounded-xl border border-zinc-800 bg-zinc-950/95 py-2 pl-3 pr-10 text-left shadow-[0_16px_40px_rgba(0,0,0,.45)] backdrop-blur-xl",
+                            div { "data-open": "{show_empty_server_hint() && show_empty}", "inert": (!(show_empty_server_hint() && show_empty)).then_some(""), "aria-hidden": !(show_empty_server_hint() && show_empty), class: "server-layout-popover pointer-events-none absolute left-[calc(100%+12px)] top-0 z-[80] w-[230px] rounded-xl border border-zinc-800 bg-zinc-950/95 py-2 pl-3 pr-10 text-left shadow-[0_16px_40px_rgba(0,0,0,.45)] backdrop-blur-xl",
                                 p { class: "text-pretty text-[12px] font-semibold text-zinc-100", "Здесь появятся твои серверы" }
                                 p { class: "mt-1 text-pretty text-[11px] leading-4 text-zinc-400", "Создай первый сервер для друзей или команды." }
                                 button {
@@ -121,20 +129,23 @@ pub(crate) fn ServerRail(
                                     }
                                 }
                             }
-                        }
-                    }
-                } else {
-                    for server in servers {
-                        ServerRailButton {
-                            server: server.clone(),
-                            active: active_server_id.as_deref() == Some(server.id.as_str()),
-                            voice_connected: connected_server_id.as_deref() == Some(server.id.as_str()),
-                            on_select_server
-                        }
                     }
                 }
             }
-            if !status.is_empty() {
+            }
+            }
+            ServerLayoutList {
+                offline,
+                visible: offline || !servers.is_empty() || (!is_loading && status.is_empty()),
+                servers,
+                catalog_observation,
+                active_server_id,
+                connected_server_id,
+                on_refresh_catalog: on_retry_servers,
+                on_select_server,
+            }
+            div { class: "server-layout-flow", "data-open": "{!status.is_empty()}", "inert": status.is_empty().then_some(""), "aria-hidden": status.is_empty(),
+                div { class: "server-layout-flow-clip relative",
                 div { class: "relative mt-2",
                     button {
                         r#type: "button",
@@ -145,9 +156,9 @@ pub(crate) fn ServerRail(
                         onclick: move |event| { event.stop_propagation(); show_load_error.set(!show_load_error()); },
                         "!"
                     }
-                    if show_load_error() {
                         div {
-                            class: "absolute left-[calc(100%+12px)] top-0 z-[100] w-[min(280px,calc(100vw-100px))]",
+                            "data-open": "{show_load_error() && !status.is_empty()}", "inert": (!(show_load_error() && !status.is_empty())).then_some(""), "aria-hidden": !(show_load_error() && !status.is_empty()),
+                            class: "server-layout-popover absolute left-[calc(100%+12px)] top-0 z-[100] w-[min(280px,calc(100vw-100px))]",
                             onclick: move |event| event.stop_propagation(),
                             onkeydown: move |event| { if event.key() == Key::Named(NamedKey::Escape) { show_load_error.set(false); } },
                             ServerListError { is_loading, on_retry: on_retry_servers }
@@ -167,7 +178,7 @@ pub(crate) fn ServerRail(
                 }
                 if host_access_loading {
                     div {
-                        class: "mt-2 flex h-12 w-12 animate-pulse items-center justify-center rounded-2xl bg-zinc-900/70 shadow-[0_0_0_1px_rgba(255,255,255,0.06)]",
+                        class: "mt-2 flex h-12 w-12 animate-pulse motion-reduce:animate-none items-center justify-center rounded-2xl bg-zinc-900/70 shadow-[0_0_0_1px_rgba(255,255,255,0.06)]",
                         "aria-label": "Проверяем доступ к настройкам хоста"
                     }
                 } else if let Some(error) = host_access_error {

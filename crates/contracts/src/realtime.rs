@@ -4,6 +4,9 @@ mod control;
 mod envelope;
 mod network;
 mod server;
+mod server_layout;
+
+pub use server_layout::ServerLayoutKind;
 mod social;
 mod text_chat;
 mod typing;

@@ -4,10 +4,14 @@ use dioxus::prelude::*;
 
 /// Показывает на иконке сервера или CheenHub подтверждённое подключение к голосу.
 #[component]
-pub(super) fn VoiceConnectedBadge() -> Element {
+pub(crate) fn VoiceConnectedBadge(
+    /// Подтверждённое подключение; скрытый значок остаётся смонтированным для перехода.
+    visible: bool,
+) -> Element {
     rsx! {
         span {
-            class: "pointer-events-none absolute -bottom-1 -right-1 z-10 flex size-5 items-center justify-center rounded-full border-2 border-zinc-950 bg-emerald-400 text-zinc-950 shadow-[0_2px_8px_rgba(16,185,129,0.35)]",
+            class: "server-layout-voice-badge pointer-events-none absolute -bottom-1 -right-1 z-10 flex size-5 items-center justify-center rounded-full border-2 border-zinc-950 bg-emerald-400 text-zinc-950 shadow-[0_2px_8px_rgba(16,185,129,0.35)]",
+            "data-open": "{visible}",
             "aria-hidden": "true",
             svg {
                 class: "size-3",

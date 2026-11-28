@@ -13,6 +13,8 @@ pub(crate) mod guest_guard;
 mod http;
 pub(crate) mod jwt;
 mod messages;
+/// Локальная идентичность для просмотра ранее сохранённых данных без сети.
+pub(crate) mod offline_identity;
 mod pages;
 mod profile_api;
 mod refresh;

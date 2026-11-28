@@ -8,7 +8,9 @@ use sea_orm::{
 use uuid::Uuid;
 
 use super::AcceptInviteOutcome;
-use super::entities::{server_invite_uses, server_invites, server_members};
+use super::entities::{
+    server_invite_uses, server_invites, server_member_exclusions, server_members, servers,
+};
 use crate::features::servers::domain::ServerInvite;
 
 pub(super) async fn list_server_invites_by_creator(
@@ -61,7 +63,26 @@ pub(super) async fn accept_server_invite(
     now: DateTime<Utc>,
 ) -> anyhow::Result<AcceptInviteOutcome> {
     let transaction = database.begin().await?;
+    let Some(candidate) = server_invites::Entity::find_by_id(*invite_id)
+        .one(&transaction)
+        .await?
+    else {
+        transaction.rollback().await?;
+        return Ok(AcceptInviteOutcome::NotFound);
+    };
+    // Сначала блокируется сервер, затем приглашение: тот же порядок при удалении.
+    if servers::Entity::find_by_id(candidate.server_id)
+        .lock(LockType::Update)
+        .one(&transaction)
+        .await?
+        .is_none()
+    {
+        transaction.rollback().await?;
+        tracing::debug!(%invite_id, %user_id, "server disappeared before invite acceptance");
+        return Ok(AcceptInviteOutcome::NotFound);
+    }
     let Some(invite) = server_invites::Entity::find_by_id(*invite_id)
+        .filter(server_invites::Column::ServerId.eq(candidate.server_id))
         .filter(server_invites::Column::DeletedAt.is_null())
         .lock(LockType::Update)
         .one(&transaction)
@@ -91,6 +112,18 @@ pub(super) async fn accept_server_invite(
     {
         transaction.rollback().await?;
         return Ok(AcceptInviteOutcome::AlreadyMember);
+    }
+    // Исключение и членство изменяются под той же блокировкой строки сервера.
+    if let Some(exclusion) = server_member_exclusions::Entity::find()
+        .filter(server_member_exclusions::Column::ServerId.eq(invite.server_id))
+        .filter(server_member_exclusions::Column::UserId.eq(*user_id))
+        .filter(server_member_exclusions::Column::ExpiresAt.gt(now))
+        .order_by_desc(server_member_exclusions::Column::ExpiresAt)
+        .one(&transaction)
+        .await?
+    {
+        transaction.rollback().await?;
+        return Ok(AcceptInviteOutcome::Excluded(exclusion.expires_at));
     }
     let uses = server_invite_uses::Entity::find()
         .filter(server_invite_uses::Column::InviteId.eq(*invite_id))

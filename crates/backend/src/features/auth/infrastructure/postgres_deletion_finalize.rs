@@ -118,6 +118,7 @@ pub(super) async fn finalize_account_deletion(
         .filter(sessions::Column::UserId.eq(*user_id))
         .exec(&tx)
         .await?;
+    crate::features::server_layout::infrastructure::delete_account_layout(&tx, *user_id).await?;
     tx.commit().await?;
     tracing::info!(%user_id, "expired account tombstone anonymized");
     Ok(true)

@@ -11,6 +11,9 @@ use super::handle::create_handle;
 /// Предоставляет realtime-контекст аутентифицированным компонентам приложения.
 #[component]
 pub(crate) fn RealtimeProvider(children: Element) -> Element {
+    let user_id = use_context::<crate::features::app::current_user::CurrentUserContext>()
+        .require_user()
+        .id;
     let handle = use_signal(create_handle);
     let realtime = handle();
     let context_realtime = realtime.clone();
@@ -42,6 +45,7 @@ pub(crate) fn RealtimeProvider(children: Element) -> Element {
                     &realtime,
                     network_quality,
                     &mut reconnect_requests,
+                    &user_id,
                 ))
                 .await;
                 info!("realtime suspended while application is hidden without active session");

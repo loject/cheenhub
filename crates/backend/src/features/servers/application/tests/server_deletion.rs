@@ -158,6 +158,74 @@ async fn guest_cannot_delete_server_they_have_no_access_to() {
 }
 
 #[tokio::test]
+async fn deletion_returns_before_blocked_layout_reconciliation() {
+    use cheenhub_contracts::realtime::RealtimeModule;
+    use std::time::Duration;
+
+    let state = state();
+    let owner = register(&state, "delete_layout_owner").await;
+    let user_id = Uuid::parse_str(&owner.user.id).unwrap();
+    let (outbound, mut events) = tokio::sync::mpsc::channel(4);
+    state
+        .realtime_hub
+        .register_stream(
+            Uuid::new_v4(),
+            RealtimeModule::ServerLayout,
+            user_id,
+            crate::realtime::EnvelopeSink::websocket(outbound),
+        )
+        .await;
+    let server = create_server(&state, &owner.access_token, "Layout Hub").await;
+    let server_id = Uuid::parse_str(&server.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert!(events.recv().await.is_some());
+        assert!(events.recv().await.is_some());
+    })
+    .await
+    .expect("согласование создания должно завершиться до проверки удаления");
+    let guard = state
+        .auth_store
+        .lock_account_lifecycle(&user_id)
+        .await
+        .unwrap();
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        delete(&state, &owner.access_token, server.id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert!(
+        state
+            .server_store
+            .find_server(&server_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(events.try_recv().is_err());
+    let mut permits = Vec::new();
+    while let Ok(permit) = state.layout_admission.try_reserve(user_id) {
+        permits.push(permit);
+    }
+    assert_eq!(
+        permits.len(),
+        8,
+        "удаление не должно удерживать пользовательскую резервацию"
+    );
+    drop(permits);
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert!(events.recv().await.is_some());
+        assert!(events.recv().await.is_some());
+    })
+    .await
+    .expect("согласование должно завершиться после освобождения блокировки");
+}
+
+#[tokio::test]
 async fn server_deletion_rejects_malformed_server_id() {
     let state = state();
     let owner = register(&state, "delete_malformed_id").await;

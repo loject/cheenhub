@@ -48,7 +48,10 @@ use network_quality::{
     authorize_network_quality_publication_at, prepare_network_quality_broadcast,
 };
 pub(crate) use output::set_output_state;
-pub(crate) use presence::{disconnect_realtime_stream, remove_deleted_room, remove_deleted_server};
+pub(crate) use presence::{
+    disconnect_realtime_stream, publish_departed_member, remove_deleted_room,
+    remove_deleted_server, revoke_departed_member,
+};
 pub(crate) use privacy::terminate_contact_for_block;
 pub(crate) use room_invites::{
     cancel_voice_room_invite, list_voice_room_invite_candidates, list_voice_room_invites,

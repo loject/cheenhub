@@ -132,6 +132,18 @@ pub(super) fn accept_server_invite(
     }) {
         return Ok(AcceptInviteOutcome::AlreadyMember);
     }
+    if let Some(exclusion) = state
+        .exclusions
+        .iter()
+        .filter(|exclusion| {
+            exclusion.server_id == invite.server_id
+                && exclusion.user_id == *user_id
+                && exclusion.expires_at > now
+        })
+        .max_by_key(|exclusion| exclusion.expires_at)
+    {
+        return Ok(AcceptInviteOutcome::Excluded(exclusion.expires_at));
+    }
     let uses = state
         .invite_uses
         .iter()

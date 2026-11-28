@@ -267,6 +267,7 @@ fn uses_cached_stream(module: RealtimeModule) -> bool {
         RealtimeModule::Control
             | RealtimeModule::Network
             | RealtimeModule::Social
+            | RealtimeModule::ServerLayout
             | RealtimeModule::TextChat
             | RealtimeModule::VoiceChat
     )

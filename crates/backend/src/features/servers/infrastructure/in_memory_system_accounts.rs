@@ -3,8 +3,57 @@
 use std::sync::Mutex;
 use uuid::Uuid;
 
-use crate::features::servers::domain::{Server, ServerAccess, ServerSystemAccount};
+use cheenhub_contracts::rest::ServerRoomKind;
+use chrono::Utc;
+
+use crate::features::server_subscriptions::domain::DEFAULT_SERVER_AUDIO_BITRATE_BPS;
+use crate::features::servers::domain::{
+    Server, ServerAccess, ServerRoomWriteAccess, ServerSystemAccount,
+};
 use crate::features::servers::infrastructure::in_memory::InMemoryState;
+
+/// Публикует начальные данные сервера одновременно под одной блокировкой.
+pub(super) fn create_server(
+    shared: &Mutex<InMemoryState>,
+    owner: &Uuid,
+    name: String,
+    initial_room_name: String,
+) -> anyhow::Result<Server> {
+    let mut state = shared
+        .lock()
+        .map_err(|_| anyhow::anyhow!("in-memory server store lock poisoned"))?;
+    let server = insert_server(&mut state, owner, name);
+    super::in_memory_members::insert_member(&mut state, &server.id, owner);
+    super::in_memory_rooms::insert_room(
+        &mut state,
+        &server.id,
+        initial_room_name,
+        ServerRoomKind::TextAndVoice,
+        ServerRoomWriteAccess::all_members(),
+    );
+    Ok(server)
+}
+
+/// Вставляет сервер и его системную учётную запись под блокировкой вызывающего кода.
+pub(super) fn insert_server(state: &mut InMemoryState, owner: &Uuid, name: String) -> Server {
+    let now = Utc::now();
+    let server = Server {
+        id: Uuid::new_v4(),
+        owner_user_id: *owner,
+        name,
+        avatar_image_id: None,
+        audio_bitrate_bps: DEFAULT_SERVER_AUDIO_BITRATE_BPS,
+        created_at: now,
+        updated_at: now,
+    };
+    state.system_accounts.push(ServerSystemAccount {
+        id: server.id,
+        nickname: server.name.clone(),
+        avatar_image_id: server.avatar_image_id,
+    });
+    state.servers.push(server.clone());
+    server
+}
 
 pub(super) fn list_servers(
     state: &Mutex<InMemoryState>,

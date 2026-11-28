@@ -16,6 +16,17 @@ pub(super) fn insert_server_room(
     write_access: ServerRoomWriteAccess,
 ) -> anyhow::Result<ServerRoom> {
     let mut state = state.lock().map_err(|_| poisoned())?;
+    Ok(insert_room(&mut state, server_id, name, kind, write_access))
+}
+
+/// Вставляет комнату под блокировкой вызывающего кода.
+pub(super) fn insert_room(
+    state: &mut InMemoryState,
+    server_id: &Uuid,
+    name: String,
+    kind: ServerRoomKind,
+    write_access: ServerRoomWriteAccess,
+) -> ServerRoom {
     let position = state
         .rooms
         .iter()
@@ -38,7 +49,7 @@ pub(super) fn insert_server_room(
 
     state.rooms.push(room.clone());
 
-    Ok(room)
+    room
 }
 
 pub(super) fn list_server_rooms(

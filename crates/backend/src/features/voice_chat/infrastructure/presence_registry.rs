@@ -132,25 +132,25 @@ impl PresenceRegistry {
         self.remove_and_publish(&mut state, &presences)
     }
 
-    /// Удаляет присутствие пользователя из одной серверной комнаты.
-    pub(super) async fn kick_user_from_room(
+    /// Удаляет устройства пользователя с сервера или из одной его комнаты.
+    pub(super) async fn remove_server_user(
         &self,
         user_id: &Uuid,
         server_id: &Uuid,
-        room_id: &Uuid,
+        room_id: Option<Uuid>,
     ) -> Vec<VoicePresence> {
-        let target = VoicePresenceTarget {
-            kind: VoicePresenceTargetKind::Server,
-            server_id: *server_id,
-            room_id: *room_id,
-        };
         let mut state = self.state.lock().await;
         let presences = state
-            .rooms
-            .get(&target)
+            .streams_by_user
+            .get(user_id)
             .into_iter()
-            .flat_map(HashMap::values)
-            .filter(|presence| presence.user_id == *user_id)
+            .flatten()
+            .filter_map(|stream_id| state.by_stream.get(stream_id))
+            .filter(|presence| {
+                presence.target_kind == VoicePresenceTargetKind::Server
+                    && presence.server_id == *server_id
+                    && room_id.is_none_or(|room_id| presence.room_id == room_id)
+            })
             .cloned()
             .collect::<Vec<_>>();
         self.remove_and_publish(&mut state, &presences)

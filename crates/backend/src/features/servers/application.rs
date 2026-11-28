@@ -3,7 +3,7 @@
 use cheenhub_contracts::rest::{
     CreateServerRequest, CreateServerResponse, CreateServerRoomRequest, CreateServerRoomResponse,
     ListServerRoomsResponse, ListServersResponse, ServerInviteInfoResponse, ServerInviteSummary,
-    ServerRoomKind, UpdateServerRoomRequest, UpdateServerRoomResponse,
+    UpdateServerRoomRequest, UpdateServerRoomResponse,
 };
 use chrono::Utc;
 use uuid::Uuid;
@@ -52,14 +52,11 @@ pub(crate) async fn create(
     access_token: &str,
     request: CreateServerRequest,
 ) -> Result<CreateServerResponse, ServerError> {
-    let user = auth_application::me(state, access_token)
-        .await
-        .map_err(map_auth_error)?;
-    let owner_user_id = Uuid::parse_str(&user.id)
-        .map_err(|_| ServerError::Unauthorized("Сессия истекла. Войди снова.".to_owned()))?;
-    let _lifecycle = state
+    let user_id = current_user_id(state, access_token).await?;
+    let permit = support::reserve_membership(state, user_id)?;
+    let lifecycle = state
         .auth_store
-        .lock_account_lifecycle(&owner_user_id)
+        .lock_account_lifecycle(&user_id)
         .await
         .map_err(ServerError::Internal)?;
     auth_application::me(state, access_token)
@@ -67,27 +64,36 @@ pub(crate) async fn create(
         .map_err(map_auth_error)?;
     let valid = validation::create_server(request.name)
         .map_err(|message| ServerError::BadRequest(message.to_owned()))?;
+    let state = state.clone();
+    // До начала записи запрос остаётся отменяемым, после неё завершаем создание независимо.
+    let (completed, result) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let response = create_membership(&state, user_id, valid.name, lifecycle).await;
+        let created = response.is_ok();
+        let _ = completed.send(response);
+        if created {
+            tracing::debug!(%user_id, "reconciling layout after server creation response");
+            crate::features::server_layout::reconcile_membership(&state, user_id).await;
+        }
+    });
+    result.await.map_err(anyhow::Error::from)?
+}
+
+async fn create_membership(
+    state: &AppState,
+    owner_user_id: Uuid,
+    name: String,
+    lifecycle: crate::features::auth::infrastructure::AccountLifecycleGuard,
+) -> Result<CreateServerResponse, ServerError> {
     let server = state
         .server_store
-        .insert_server(&owner_user_id, valid.name)
-        .await
-        .map_err(ServerError::Internal)?;
-    state
-        .server_store
-        .insert_server_member(&server.id, &owner_user_id)
-        .await
-        .map_err(ServerError::Internal)?;
-    state
-        .server_store
-        .insert_server_room(
-            &server.id,
-            "общий".to_owned(),
-            ServerRoomKind::TextAndVoice,
-            ServerRoomWriteAccess::all_members(),
-        )
+        .create_server(&owner_user_id, name, "общий".to_owned())
         .await
         .map_err(ServerError::Internal)?;
 
+    drop(lifecycle);
+    tracing::info!(server_id = %server.id, %owner_user_id, "created server with initial membership and room");
     Ok(CreateServerResponse {
         server: server_summary(state, &server, &owner_user_id, true).await,
     })
@@ -206,6 +212,25 @@ pub(crate) async fn leave(
     access_token: &str,
     server_id: String,
 ) -> Result<Uuid, ServerError> {
+    let user_id = current_user_id(state, access_token).await?;
+    let permit = support::reserve_membership(state, user_id)?;
+    let state = state.clone();
+    let access_token = access_token.to_owned();
+    // После начала изменения членства синхронизация не зависит от отмены запроса.
+    let (completed, result) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let result = leave_membership(&state, &access_token, server_id).await;
+        support::complete_departure(&state, completed, result).await;
+    });
+    result.await.map_err(anyhow::Error::from)?
+}
+
+async fn leave_membership(
+    state: &AppState,
+    access_token: &str,
+    server_id: String,
+) -> Result<support::MembershipDeparture<Uuid>, ServerError> {
     let user = auth_application::me(state, access_token)
         .await
         .map_err(map_auth_error)?;
@@ -213,6 +238,7 @@ pub(crate) async fn leave(
         .map_err(|_| ServerError::Unauthorized("Сессия истекла. Войди снова.".to_owned()))?;
     let server_id = Uuid::parse_str(&server_id)
         .map_err(|_| ServerError::BadRequest("Сервер не найден.".to_owned()))?;
+    let voice_join_guard = state.server_quality_changes.lock(server_id).await;
     let Some(server) = state
         .server_store
         .find_server(&server_id)
@@ -245,7 +271,7 @@ pub(crate) async fn leave(
         .leave_server(&server.id, &user_id)
         .await
         .map_err(ServerError::Internal)?;
-    Ok(user_id)
+    Ok((user_id, server.id, user_id, voice_join_guard))
 }
 
 /// Возвращает комнаты, доступные на сервере для текущего пользователя.

@@ -307,10 +307,31 @@ impl InMemoryVoicePresenceStore {
         server_id: &Uuid,
         room_id: &Uuid,
     ) -> Vec<VoicePresence> {
+        self.remove_server_user(user_id, server_id, Some(*room_id))
+            .await
+    }
+
+    /// Отзывает медиамаршруты всех устройств пользователя на указанном сервере.
+    ///
+    /// Присутствие на других серверах и в личных звонках сохраняется.
+    pub(crate) async fn remove_server_member(
+        &self,
+        user_id: &Uuid,
+        server_id: &Uuid,
+    ) -> Vec<VoicePresence> {
+        self.remove_server_user(user_id, server_id, None).await
+    }
+
+    async fn remove_server_user(
+        &self,
+        user_id: &Uuid,
+        server_id: &Uuid,
+        room_id: Option<Uuid>,
+    ) -> Vec<VoicePresence> {
         let mut publications = self.video_publications.lock().await;
         let removed = self
             .presence
-            .kick_user_from_room(user_id, server_id, room_id)
+            .remove_server_user(user_id, server_id, room_id)
             .await;
         publications.remove_presences(&removed);
         drop(publications);

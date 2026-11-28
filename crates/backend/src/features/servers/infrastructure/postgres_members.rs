@@ -2,16 +2,17 @@
 
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
-    QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
+    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    sea_query::LockType,
 };
 use uuid::Uuid;
 
-use super::entities::{server_member_exclusions, server_members};
+use super::entities::{server_member_exclusions, server_members, servers};
 use crate::features::servers::domain::{ServerMember, ServerMemberExclusion};
 
 pub(super) async fn insert_server_member(
-    database: &DatabaseConnection,
+    database: &impl ConnectionTrait,
     server_id: &Uuid,
     user_id: &Uuid,
 ) -> anyhow::Result<ServerMember> {
@@ -78,14 +79,39 @@ pub(super) async fn leave_server(
     Ok(())
 }
 
-pub(super) async fn insert_server_member_exclusion(
+/// Сериализует исключение с принятием приглашения по строке сервера.
+pub(super) async fn exclude_server_member(
     database: &DatabaseConnection,
     server_id: &Uuid,
     user_id: &Uuid,
     initiator_user_id: &Uuid,
     expires_at: DateTime<Utc>,
-) -> anyhow::Result<ServerMemberExclusion> {
-    let model = server_member_exclusions::ActiveModel {
+) -> anyhow::Result<bool> {
+    let transaction = database.begin().await?;
+    if servers::Entity::find_by_id(*server_id)
+        .lock(LockType::Update)
+        .one(&transaction)
+        .await?
+        .is_none()
+    {
+        transaction.rollback().await?;
+        return Ok(false);
+    }
+    let Some(member) = server_members::Entity::find()
+        .filter(server_members::Column::ServerId.eq(*server_id))
+        .filter(server_members::Column::UserId.eq(*user_id))
+        .filter(server_members::Column::LeftAt.is_null())
+        .lock(LockType::Update)
+        .one(&transaction)
+        .await?
+    else {
+        transaction.rollback().await?;
+        return Ok(false);
+    };
+    let mut member = member.into_active_model();
+    member.left_at = Set(Some(Utc::now()));
+    member.update(&transaction).await?;
+    server_member_exclusions::ActiveModel {
         id: Set(Uuid::new_v4()),
         server_id: Set(*server_id),
         user_id: Set(*user_id),
@@ -93,10 +119,11 @@ pub(super) async fn insert_server_member_exclusion(
         expires_at: Set(expires_at),
         created_at: Set(Utc::now()),
     }
-    .insert(database)
+    .insert(&transaction)
     .await?;
+    transaction.commit().await?;
 
-    Ok(model.into())
+    Ok(true)
 }
 
 pub(super) async fn find_active_server_member_exclusion(
@@ -114,3 +141,6 @@ pub(super) async fn find_active_server_member_exclusion(
         .await?
         .map(Into::into))
 }
+
+#[cfg(test)]
+mod tests;

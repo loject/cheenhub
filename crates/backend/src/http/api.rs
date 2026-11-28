@@ -3,7 +3,8 @@
 use axum::{Router, http::StatusCode, routing::get};
 
 use crate::features::{
-    auth, host_settings, images, push_notifications, server_subscriptions, servers, social,
+    auth, host_settings, images, push_notifications, server_layout, server_subscriptions, servers,
+    social,
 };
 use crate::realtime;
 use crate::state::AppState;
@@ -24,6 +25,7 @@ pub(crate) fn router(enable_temporary_subscriptions_api: bool) -> Router<AppStat
         .nest("/direct", social::dm_routes())
         .nest("/direct-messages", social::dm_routes())
         .route("/realtime/ws", get(realtime::websocket::upgrade))
+        .nest("/server-layout", server_layout::routes())
         .nest("/servers", servers::routes())
         .nest(
             "/servers",

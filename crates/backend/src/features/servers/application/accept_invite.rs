@@ -16,6 +16,32 @@ pub(crate) async fn accept_invite(
     access_token: &str,
     code: String,
 ) -> Result<AcceptServerInviteResponse, ServerError> {
+    let user_id = super::support::current_user_id(state, access_token).await?;
+    let permit = super::support::reserve_membership(state, user_id)?;
+    let state = state.clone();
+    let access_token = access_token.to_owned();
+    // После изменения членства ответ не должен ждать доставки раскладки.
+    let (completed, result) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let response = accept_invite_membership(&state, &access_token, code).await;
+        let joined = response
+            .as_ref()
+            .is_ok_and(|response| !response.already_member);
+        let _ = completed.send(response);
+        if joined {
+            tracing::debug!(%user_id, "reconciling layout after invite acceptance response");
+            crate::features::server_layout::reconcile_membership(&state, user_id).await;
+        }
+    });
+    result.await.map_err(anyhow::Error::from)?
+}
+
+async fn accept_invite_membership(
+    state: &AppState,
+    access_token: &str,
+    code: String,
+) -> Result<AcceptServerInviteResponse, ServerError> {
     let user = auth_application::me(state, access_token)
         .await
         .map_err(map_auth_error)?;
@@ -68,24 +94,6 @@ pub(crate) async fn accept_invite(
         });
     }
     let now = Utc::now();
-    if let Some(exclusion) = state
-        .server_store
-        .find_active_server_member_exclusion(&server.id, &user_id, now)
-        .await
-        .map_err(ServerError::Internal)?
-    {
-        tracing::warn!(
-            server_id = %server.id,
-            user_id = %user_id,
-            excluded_until = %exclusion.expires_at,
-            "blocked invite acceptance for excluded server member"
-        );
-        return Err(ServerError::BadRequest(format!(
-            "Ты временно исключен с сервера до {}.",
-            exclusion.expires_at.to_rfc3339()
-        )));
-    }
-
     let outcome = state
         .server_store
         .accept_server_invite(&invite.id, &user_id, now)
@@ -102,6 +110,13 @@ pub(crate) async fn accept_invite(
             false
         }
         AcceptInviteOutcome::AlreadyMember => true,
+        AcceptInviteOutcome::Excluded(expires_at) => {
+            tracing::warn!(server_id = %server.id, %user_id, excluded_until = %expires_at, "blocked invite acceptance for excluded server member");
+            return Err(ServerError::BadRequest(format!(
+                "Ты временно исключен с сервера до {}.",
+                expires_at.to_rfc3339()
+            )));
+        }
         AcceptInviteOutcome::NotFound => {
             log_rejected_invite(&invite.id, &user_id, outcome);
             return Err(ServerError::NotFound("Приглашение не найдено.".to_owned()));
