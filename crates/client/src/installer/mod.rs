@@ -1,7 +1,6 @@
 //! Пользовательский UI-установщик, запускающий вложенный системный установщик.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -311,6 +310,8 @@ fn run_payload_installer(
     skip_webview2: bool,
     mut on_stage: impl FnMut(&str),
 ) -> Result<(), String> {
+    use std::process::Command;
+
     let extension = payload_path
         .extension()
         .and_then(|value| value.to_str())
