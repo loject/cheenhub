@@ -437,6 +437,17 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Android Gradle dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: ${{ runner.os }}-${{ runner.arch }}-android-gradle-${{ env.DIOXUS_CLI_VERSION }}-${{ hashFiles('Dioxus.toml', 'Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-android-gradle-${{ env.DIOXUS_CLI_VERSION }}-
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
@@ -569,7 +580,33 @@ jobs:
         run: |
           set -euo pipefail
 
-          dx bundle \
+          build_log="$(mktemp "${RUNNER_TEMP}/android-build.XXXXXX")"
+          trap 'rm -f -- "${build_log}"' EXIT
+
+          build_with_maven_retry() {
+            local attempt delay
+            local -a statuses
+            for attempt in 1 2 3; do
+              if "$@" 2>&1 | tee "${build_log}"; then
+                return 0
+              else
+                statuses=("${PIPESTATUS[@]}")
+              fi
+
+              if (( statuses[1] != 0 )); then
+                return "${statuses[1]}"
+              fi
+              if (( attempt == 3 )) || ! grep -Eq 'https://repo\.maven\.apache\.org/.*Received status code 429' "${build_log}"; then
+                return "${statuses[0]}"
+              fi
+
+              delay=$((30 * attempt))
+              echo "::warning::Maven Central rate-limited the Android build. Retrying $1 in ${delay}s (attempt $((attempt + 1))/3)."
+              sleep "${delay}"
+            done
+          }
+
+          build_with_maven_retry dx bundle \
             --android \
             --target aarch64-linux-android \
             --package cheenhub_client \
@@ -627,7 +664,7 @@ jobs:
           chmod +x "${generated_android_root}/gradlew"
           (
             cd "${generated_android_root}"
-            ./gradlew --no-daemon assembleRelease
+            build_with_maven_retry ./gradlew --no-daemon assembleRelease
           )
 
           generated_release_apk="${generated_android_root}/app/build/outputs/apk/release/app-release.apk"
