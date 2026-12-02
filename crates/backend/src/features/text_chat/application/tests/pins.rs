@@ -25,6 +25,7 @@ async fn add_message(
     state
         .text_chat_store
         .insert_text_message(TextMessage {
+            reply_to_message_id: None,
             id: message_id,
             server_id: Uuid::parse_str(server_id).unwrap(),
             room_id: Uuid::parse_str(room_id).unwrap(),

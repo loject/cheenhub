@@ -200,6 +200,7 @@ async fn history_and_pins_include_only_their_current_active_authors() {
             &account.user,
             &id,
             SendMessage {
+                reply_to_message_id: None,
                 server_id: server_id.clone(),
                 room_id: room_id.clone(),
                 body: "hello".into(),

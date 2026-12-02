@@ -69,6 +69,7 @@ fn registry(rows: &[(&str, Rc<MountedData>)]) -> AnchorElements {
 
 fn message(id: &str) -> TextChatMessage {
     TextChatMessage {
+        reply: None,
         id: id.into(),
         server_id: "server".into(),
         room_id: "room".into(),
@@ -106,7 +107,7 @@ fn measured_anchor_restores_reading_inside_a_long_message_after_layout_changes()
             .write()
             .insert("long".into(), element(-300.0, 1800.0, y.clone()));
         assert_eq!(
-            restore_anchor(list, elements, &anchor).now_or_never(),
+            restore_anchor(list, elements, &anchor, None).now_or_never(),
             Some(true)
         );
         assert_eq!(y.get(), 2340.0);
@@ -135,7 +136,7 @@ fn manual_scroll_during_measurement_cancels_restore_without_overwriting_position
             revision: 0,
         };
         assert_eq!(
-            restore_anchor(list, elements, &anchor).now_or_never(),
+            restore_anchor(list, elements, &anchor, None).now_or_never(),
             Some(false)
         );
         assert_eq!(y.get(), 2000.0);
@@ -175,7 +176,7 @@ fn deletion_during_measurement_retries_the_surviving_predecessor() {
         }));
         let elements = registry(&[("long", row)]);
         let anchor = ScrollAnchor { message_id: "long".into(), inside_y: 740.0, preceding_ids: vec!["previous".into()], revision: 0 };
-        assert_eq!(restore_anchor(list, elements, &anchor).now_or_never(), Some(false));
+        assert_eq!(restore_anchor(list, elements, &anchor, None).now_or_never(), Some(false));
         let next = remaining_restore(ScrollCommand::Restore { anchor }, &current_ids.peek());
         assert!(matches!(next, Some(ScrollCommand::Restore { anchor }) if anchor.message_id == "previous" && anchor.inside_y == 0.0));
         assert_eq!(y.get(), 2000.0);

@@ -21,11 +21,33 @@ pub(crate) struct InMemoryTextChatStore {
     messages: Mutex<Vec<TextMessage>>,
     attachments: Mutex<Vec<ChatAttachment>>,
     pins: Mutex<Vec<PinnedMessage>>,
+    #[cfg(test)]
+    fail_reply_read: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl InMemoryTextChatStore {
+    /// Имитирует сбой чтения оригиналов независимо от успешного сохранения сообщений.
+    pub(in crate::features::text_chat) fn set_reply_read_failure(&self, fail: bool) {
+        self.fail_reply_read
+            .store(fail, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[async_trait]
 impl TextChatStore for InMemoryTextChatStore {
-    async fn insert_text_message(&self, message: TextMessage) -> anyhow::Result<()> {
+    async fn insert_text_message(&self, message: TextMessage) -> anyhow::Result<bool> {
+        let mut messages = self.messages.lock().map_err(|_| poisoned())?;
+        if let Some(original_id) = message.reply_to_message_id
+            && !messages.iter().any(|original| {
+                original.id == original_id
+                    && original.server_id == message.server_id
+                    && original.room_id == message.room_id
+                    && original.deleted_at.is_none()
+            })
+        {
+            return Ok(false);
+        }
         let attachment_ids = message
             .attachments
             .iter()
@@ -40,9 +62,36 @@ impl TextChatStore for InMemoryTextChatStore {
                 attachment.message_id = Some(message.id);
             }
         }
-        self.messages.lock().map_err(|_| poisoned())?.push(message);
+        messages.push(message);
+        Ok(true)
+    }
 
-        Ok(())
+    async fn reply_originals(
+        &self,
+        server_id: &Uuid,
+        room_id: &Uuid,
+        message_ids: &[Uuid],
+    ) -> anyhow::Result<Vec<TextMessage>> {
+        #[cfg(test)]
+        if self
+            .fail_reply_read
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(anyhow!("injected reply projection failure"));
+        }
+        Ok(self
+            .messages
+            .lock()
+            .map_err(|_| poisoned())?
+            .iter()
+            .filter(|message| {
+                message.server_id == *server_id
+                    && message.room_id == *room_id
+                    && message.deleted_at.is_none()
+                    && message_ids.contains(&message.id)
+            })
+            .cloned()
+            .collect())
     }
 
     async fn insert_chat_attachment(&self, attachment: NewChatAttachment) -> anyhow::Result<()> {

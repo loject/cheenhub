@@ -89,6 +89,7 @@ async fn insert_message(
     let id = Uuid::new_v4();
     store
         .insert_text_message(TextMessage {
+            reply_to_message_id: None,
             id,
             server_id,
             room_id,
@@ -188,4 +189,74 @@ async fn concurrent_pins_respect_limit_and_deletion_removes_pin() {
         .expect("проверка закреплений после удаления");
     assert_eq!(listed.len(), PIN_LIMIT - 1);
     assert!(listed.iter().all(|pin| pin.message.id != racing_id));
+}
+
+#[tokio::test]
+#[ignore = "Нужна отдельная PostgreSQL-база cheenhub_replies_test и CHEENHUB_REPLIES_TEST_DATABASE_URL"]
+async fn concurrent_reply_and_deletion_preserve_atomicity() {
+    let url = std::env::var("CHEENHUB_REPLIES_TEST_DATABASE_URL")
+        .expect("нужна отдельная тестовая база ответов");
+    let first = Database::connect(&url).await.unwrap();
+    let name: String = first
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT current_database() AS name".to_owned(),
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "name")
+        .unwrap();
+    assert_eq!(
+        name, "cheenhub_replies_test",
+        "запрещено очищать другую базу"
+    );
+    Migrator::fresh(&first).await.unwrap();
+    let second = Database::connect(&url).await.unwrap();
+    let (user_id, server_id, room_id) = fixture(&first).await;
+    let store_a = PostgresTextChatStore::new(first);
+    let store_b = PostgresTextChatStore::new(second);
+    for _ in 0..10 {
+        let original_id = insert_message(&store_a, user_id, server_id, room_id).await;
+        let reply = TextMessage {
+            id: Uuid::new_v4(),
+            server_id,
+            room_id,
+            author_user_id: user_id,
+            author_nickname: "Автор".to_owned(),
+            body: "Ответ".to_owned(),
+            attachments: vec![],
+            created_at: Utc::now(),
+            edited_at: None,
+            deleted_at: None,
+            deleted_by_user_id: None,
+            reply_to_message_id: Some(original_id),
+        };
+        let (inserted, deleted) = tokio::join!(
+            store_a.insert_text_message(reply.clone()),
+            store_b.soft_delete_message(&server_id, &room_id, &original_id, &user_id, true)
+        );
+        let inserted = inserted.unwrap();
+        assert!(deleted.unwrap().is_some());
+        let saved = store_a
+            .reply_originals(&server_id, &room_id, &[reply.id])
+            .await
+            .unwrap();
+        assert_eq!(saved.len(), usize::from(inserted));
+        if inserted {
+            assert_eq!(saved[0].reply_to_message_id, Some(original_id));
+        }
+        assert!(
+            store_a
+                .reply_originals(&server_id, &room_id, &[original_id])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let late = TextMessage {
+            id: Uuid::new_v4(),
+            ..reply
+        };
+        assert!(!store_b.insert_text_message(late).await.unwrap());
+    }
 }

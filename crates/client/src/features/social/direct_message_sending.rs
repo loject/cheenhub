@@ -32,22 +32,25 @@ pub(super) fn use_direct_message_operations(
         }
         .boxed_local()
     });
-    let send = use_callback(move |(body, image_id): (String, Option<String>)| {
-        let conversation_id = conversation_id.clone();
-        let realtime = realtime.clone();
-        async move {
-            let message = realtime::send_dm_message(&realtime, &conversation_id, body, image_id)
-                .await
-                .map_err(|error| {
-                    warn!(%conversation_id, %error, "direct message send failed");
-                    error
-                })?;
-            debug!(%conversation_id, message_id = %message.id, "direct message sent");
-            on_sent.call(message);
-            Ok(())
-        }
-        .boxed_local()
-    });
+    let send = use_callback(
+        move |(body, image_id, _reply_id): (String, Option<String>, Option<String>)| {
+            let conversation_id = conversation_id.clone();
+            let realtime = realtime.clone();
+            async move {
+                let message =
+                    realtime::send_dm_message(&realtime, &conversation_id, body, image_id)
+                        .await
+                        .map_err(|error| {
+                            warn!(%conversation_id, %error, "direct message send failed");
+                            error
+                        })?;
+                debug!(%conversation_id, message_id = %message.id, "direct message sent");
+                on_sent.call(message);
+                Ok(())
+            }
+            .boxed_local()
+        },
+    );
     MessageOperations {
         upload,
         send,

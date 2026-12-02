@@ -33,6 +33,7 @@ async fn fill_messages(store: &dyn TextChatStore, now: DateTime<Utc>) {
     ] {
         store
             .insert_text_message(TextMessage {
+                reply_to_message_id: None,
                 id: Uuid::new_v4(),
                 server_id,
                 room_id,
@@ -102,6 +103,7 @@ async fn in_memory_window_boundary_keeps_the_lower_bound_exclusive() {
     ] {
         store
             .insert_text_message(TextMessage {
+                reply_to_message_id: None,
                 id: Uuid::new_v4(),
                 server_id: Uuid::new_v4(),
                 room_id: Uuid::new_v4(),

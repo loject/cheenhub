@@ -40,6 +40,7 @@ async fn cannot_delete_message_from_foreign_server_via_owned_room() {
     state
         .text_chat_store
         .insert_text_message(TextMessage {
+            reply_to_message_id: None,
             id: foreign_message_id,
             server_id: victim_server,
             room_id: victim_room,

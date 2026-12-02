@@ -1,43 +1,45 @@
-//! Переход к закреплённому сообщению через существующую пагинацию истории.
+//! Переход к сообщению через существующую пагинацию истории.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use cheenhub_contracts::realtime::TextChatMessage;
+use dioxus::dioxus_core::Task;
 use dioxus::prelude::*;
 
 use crate::features::runtime::sleep_duration;
 
 use super::history::{HistoryState, HistoryTarget};
 use super::realtime;
+use super::scroll::ScrollCommand;
 use super::scroll_anchor_runtime::AnchorElements;
 
-/// Локальное состояние одного перехода к закреплённому сообщению.
+/// Локальное состояние одного перехода к сообщению.
 #[derive(Clone, Copy)]
-pub(super) struct PinNavigation {
-    busy: Signal<Option<String>>,
+pub(super) struct MessageNavigation {
+    search: Signal<Option<(String, Task)>>,
     highlighted: Signal<Option<String>>,
     error: Signal<Option<String>>,
     highlight_revision: Signal<u64>,
 }
 
 /// Создаёт независимое состояние навигации для конкретной комнаты.
-pub(super) fn use_pin_navigation() -> PinNavigation {
-    PinNavigation {
-        busy: use_signal(|| None),
+pub(super) fn use_message_navigation() -> MessageNavigation {
+    MessageNavigation {
+        search: use_signal(|| None),
         highlighted: use_signal(|| None),
         error: use_signal(|| None),
         highlight_revision: use_signal(|| 0),
     }
 }
 
-impl PinNavigation {
+impl MessageNavigation {
     /// Идентификатор сообщения, переход к которому сейчас выполняется.
     pub(super) fn busy(self) -> Option<String> {
-        self.busy.read().clone()
+        self.search.read().as_ref().map(|(id, _)| id.clone())
     }
 
-    /// Последняя ошибка перехода, видимая в списке закреплений.
+    /// Последняя ошибка перехода, видимая в интерфейсе комнаты.
     pub(super) fn error(self) -> Option<String> {
         self.error.read().clone()
     }
@@ -55,7 +57,21 @@ impl PinNavigation {
         anchor_elements: AnchorElements,
         message_id: String,
     ) {
-        if self.busy.peek().is_some() {
+        let previous = self.search.write().take();
+        if let Some((id, task)) = previous {
+            task.cancel();
+            history.older_loading.set(false);
+            debug!(message_id = %id, "cancelled previous text chat message search");
+        }
+        if matches!(
+            history.pending_scroll.peek().as_ref(),
+            Some(ScrollCommand::Jump { .. })
+        ) {
+            anchor_elements.interacted();
+            history.pending_scroll.set(None);
+        }
+        if history.changes.peek().is_deleted(&message_id) {
+            self.error.set(Some("Сообщение удалено.".to_owned()));
             return;
         }
         if (history.initial_loading)() || (history.older_loading)() {
@@ -71,27 +87,30 @@ impl PinNavigation {
             return;
         }
         self.error.set(None);
-        self.busy.set(Some(message_id.clone()));
-        spawn(async move {
-            let already_loaded = history.messages.read().iter().any(|m| m.id == message_id);
-            if already_loaded {
-                self.show_message(&message_id, history.pending_scroll, anchor_elements);
-                self.busy.set(None);
-                return;
-            }
-            if !(history.has_more)() {
-                self.error
-                    .set(Some("Сообщение не найдено в доступной истории.".to_owned()));
-                self.busy.set(None);
-                return;
-            }
-            history.older_loading.set(true);
+        if history
+            .messages
+            .peek()
+            .iter()
+            .any(|message| message.id == message_id)
+        {
+            self.show_message(&message_id, history.pending_scroll, anchor_elements);
+            return;
+        }
+        if !*history.has_more.peek() {
+            self.error
+                .set(Some("Сообщение не найдено в доступной истории.".to_owned()));
+            return;
+        }
+        history.older_loading.set(true);
+        let search_id = message_id.clone();
+        let task = spawn(async move {
             let result = seek_older_pages(&target, &history, &message_id).await;
             match result {
                 Ok((pages, has_more)) => {
                     // Сохраняем сообщения, полученные обычными событиями во время загрузки.
                     let current = (history.messages)();
-                    let merged = merge_pages(pages, current);
+                    let mut merged = merge_pages(pages, current);
+                    history.changes.write().reconcile(&mut merged);
                     if merged.iter().any(|message| message.id == message_id) {
                         history.messages.set(merged);
                         history.has_more.set(has_more);
@@ -103,26 +122,27 @@ impl PinNavigation {
                 }
                 Err(error) => {
                     warn!(server_id = %target.server_id, room_id = %target.room_id,
-                        %message_id, %error, "failed to navigate to pinned message");
+                        %message_id, %error, "failed to navigate to target message");
                     self.error.set(Some(error));
                 }
             }
             history.older_loading.set(false);
-            self.busy.set(None);
+            self.search.set(None);
         });
+        self.search.set(Some((search_id, task)));
     }
 
     fn show_message(
         mut self,
         message_id: &str,
-        mut pending_scroll: Signal<Option<super::scroll::ScrollCommand>>,
+        mut pending_scroll: Signal<Option<ScrollCommand>>,
         anchor_elements: AnchorElements,
     ) {
         pending_scroll.set(Some(anchor_elements.jump_command(message_id.to_owned())));
         self.highlighted.set(Some(message_id.to_owned()));
         let next_revision = self.highlight_revision.peek().wrapping_add(1);
         self.highlight_revision.set(next_revision);
-        debug!(%message_id, "navigating to pinned message in text history");
+        debug!(%message_id, "navigating to target message in text history");
         spawn(async move {
             sleep_duration(Duration::from_secs(3)).await;
             if *self.highlight_revision.peek() == next_revision {
@@ -159,7 +179,7 @@ async fn seek_older_pages(
         .await
         .map_err(|error| {
             warn!(server_id = %target.server_id, room_id = %target.room_id,
-                %cursor, %error, "failed to load pinned message history page");
+                %cursor, %error, "failed to load target message history page");
             "Не удалось загрузить старые сообщения. Проверь соединение и повтори.".to_owned()
         })?;
         target.absorb_author_roles(generation, &page);
@@ -169,7 +189,7 @@ async fn seek_older_pages(
         match next {
             None => {
                 debug!(server_id = %target.server_id, room_id = %target.room_id,
-                    %message_id, pages = pages.len(), "loaded history up to pinned message");
+                    %message_id, pages = pages.len(), "loaded history up to target message");
                 return Ok((pages, has_more));
             }
             Some(next_cursor) => cursor = next_cursor,
@@ -204,14 +224,22 @@ fn merge_pages(
     pages: Vec<Vec<TextChatMessage>>,
     current: Vec<TextChatMessage>,
 ) -> Vec<TextChatMessage> {
-    let mut seen = current
+    let mut current = current;
+    let current_indices = current
         .iter()
-        .map(|message| message.id.clone())
-        .collect::<HashSet<_>>();
+        .enumerate()
+        .map(|(index, message)| (message.id.clone(), index))
+        .collect::<std::collections::HashMap<_, _>>();
     let mut merged = Vec::new();
+    let mut indices = std::collections::HashMap::<String, usize>::new();
     for page in pages.into_iter().rev() {
         for message in page {
-            if seen.insert(message.id.clone()) {
+            if let Some(&index) = current_indices.get(&message.id) {
+                super::message_changes::merge_message_edit(&mut current[index], &message);
+            } else if let Some(&index) = indices.get(&message.id) {
+                super::message_changes::merge_message_edit(&mut merged[index], &message);
+            } else {
+                indices.insert(message.id.clone(), merged.len());
                 merged.push(message);
             }
         }

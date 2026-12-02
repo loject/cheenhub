@@ -1,6 +1,7 @@
 //! Postgres-backed text chat storage.
 
 mod edits;
+mod insertion;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -37,39 +38,29 @@ impl PostgresTextChatStore {
 
 #[async_trait]
 impl TextChatStore for PostgresTextChatStore {
-    async fn insert_text_message(&self, message: TextMessage) -> anyhow::Result<()> {
-        text_messages::ActiveModel {
-            id: Set(message.id),
-            server_id: Set(message.server_id),
-            room_id: Set(message.room_id),
-            author_user_id: Set(message.author_user_id),
-            author_nickname: Set(message.author_nickname),
-            body: Set(message.body),
-            created_at: Set(message.created_at),
-            edited_at: Set(message.edited_at),
-            deleted_at: Set(None),
-            deleted_by_user_id: Set(None),
-        }
-        .insert(&self.database)
-        .await?;
+    async fn insert_text_message(&self, message: TextMessage) -> anyhow::Result<bool> {
+        insertion::insert_text_message(&self.database, message).await
+    }
 
-        let attachment_ids = message
-            .attachments
-            .iter()
-            .map(|attachment| attachment.id)
-            .collect::<Vec<_>>();
-        if !attachment_ids.is_empty() {
-            text_chat_attachments::Entity::update_many()
-                .col_expr(
-                    text_chat_attachments::Column::MessageId,
-                    sea_orm::sea_query::Expr::value(message.id),
-                )
-                .filter(text_chat_attachments::Column::Id.is_in(attachment_ids))
-                .exec(&self.database)
-                .await?;
+    async fn reply_originals(
+        &self,
+        server_id: &Uuid,
+        room_id: &Uuid,
+        message_ids: &[Uuid],
+    ) -> anyhow::Result<Vec<TextMessage>> {
+        if message_ids.is_empty() {
+            return Ok(Vec::new());
         }
-
-        Ok(())
+        Ok(text_messages::Entity::find()
+            .filter(text_messages::Column::ServerId.eq(*server_id))
+            .filter(text_messages::Column::RoomId.eq(*room_id))
+            .filter(text_messages::Column::Id.is_in(message_ids.iter().copied()))
+            .filter(text_messages::Column::DeletedAt.is_null())
+            .all(&self.database)
+            .await?
+            .into_iter()
+            .map(TextMessage::from)
+            .collect())
     }
 
     async fn insert_chat_attachment(&self, attachment: NewChatAttachment) -> anyhow::Result<()> {
@@ -408,6 +399,7 @@ impl From<text_messages::Model> for TextMessage {
             author_user_id: row.author_user_id,
             author_nickname: row.author_nickname,
             body: row.body,
+            reply_to_message_id: row.reply_to_message_id,
             attachments: Vec::new(),
             created_at: row.created_at,
             edited_at: row.edited_at,

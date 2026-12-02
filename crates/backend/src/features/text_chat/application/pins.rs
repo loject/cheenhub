@@ -30,7 +30,7 @@ pub(crate) async fn list_pinned_messages(
         .list_pinned_messages(&server_id, &room_id)
         .await
         .map_err(TextChatApplicationError::Internal)?;
-    let (messages, deleted_authors) = summaries(state, &pins).await?;
+    let (messages, deleted_authors) = summaries(state, &pins, false).await?;
     let author_ids = pins
         .iter()
         .filter(|pin| !deleted_authors[&pin.message.author_user_id])
@@ -67,19 +67,11 @@ pub(crate) async fn pin_message(
         parse_target(state, user_id, &request.server_id, &request.room_id).await?;
     require_pin_permission(state, user_id, &server_id).await?;
     let message_id = parse_id(&request.message_id, "Сообщение не найдено.")?;
-    let mut result = PinMessageResult::NotFound;
-    // Отправка чата пока сохраняется в фоне; кратко повторяем поиск нового сообщения.
-    for attempt in 0..3 {
-        result = state
-            .text_chat_store
-            .pin_message(&server_id, &room_id, &message_id, user_id)
-            .await
-            .map_err(TextChatApplicationError::Internal)?;
-        if !matches!(&result, PinMessageResult::NotFound) || attempt == 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    }
+    let result = state
+        .text_chat_store
+        .pin_message(&server_id, &room_id, &message_id, user_id)
+        .await
+        .map_err(TextChatApplicationError::Internal)?;
     let pin = match result {
         PinMessageResult::Pinned(pin) => *pin,
         PinMessageResult::AlreadyPinned => {
@@ -98,7 +90,7 @@ pub(crate) async fn pin_message(
             ));
         }
     };
-    let (summarized, _) = summaries(state, &[pin]).await?;
+    let (summarized, _) = summaries(state, &[pin], true).await?;
     let pinned = summarized.into_iter().next().ok_or_else(|| {
         TextChatApplicationError::Internal(anyhow::anyhow!("saved message pin vanished"))
     })?;
@@ -189,6 +181,7 @@ async fn require_pin_permission(
 async fn summaries(
     state: &AppState,
     pins: &[PinnedMessage],
+    committed: bool,
 ) -> Result<
     (
         Vec<PinnedTextMessage>,
@@ -207,12 +200,19 @@ async fn summaries(
         .map(|pin| pin.message.clone())
         .collect::<Vec<_>>();
     let deleted = history_authors::deleted_authors(state, &messages).await?;
+    let replies = match messages.as_slice() {
+        [message] if committed => {
+            super::message_summary::committed_reply_projections(state, message).await
+        }
+        _ => super::reply_projections(state, &messages).await?,
+    };
     let summaries = pins
         .iter()
         .map(|pin| {
             let mut message = message_summary(
                 &pin.message,
                 avatars.get(&pin.message.author_user_id).cloned(),
+                &replies,
             );
             if deleted.get(&pin.message.author_user_id) == Some(&true) {
                 message.author_nickname = "Удалённый пользователь".to_owned();

@@ -4,6 +4,7 @@ use super::apply_message_edit;
 
 fn message() -> TextChatMessage {
     TextChatMessage {
+        reply: None,
         id: "message-id".to_owned(),
         server_id: "server-id".to_owned(),
         room_id: "room-id".to_owned(),
@@ -60,4 +61,43 @@ fn edit_not_in_current_history_is_ignored() {
 
     assert!(!apply_message_edit(&mut messages, missing));
     assert_eq!(messages.len(), 1);
+}
+
+#[test]
+fn reply_projection_updates_without_loaded_original() {
+    let mut original = message();
+    original.id = "original".to_owned();
+    original.body = "🙂".repeat(600);
+    original.edited_at = Some("2026-11-29T12:00:00Z".to_owned());
+    let mut reply = message();
+    reply.id = "reply".to_owned();
+    reply.reply = Some(cheenhub_contracts::realtime::TextChatReply {
+        message_id: original.id.clone(),
+        author_nickname: Some("Автор".to_owned()),
+        body: Some("старый текст".to_owned()),
+        edited_at: None,
+        unavailable: false,
+    });
+    let mut messages = vec![reply];
+    assert!(super::apply_message_edit(&mut messages, original.clone()));
+    assert_eq!(
+        messages[0]
+            .reply
+            .as_ref()
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap()
+            .chars()
+            .count(),
+        512
+    );
+    assert!(super::mark_reply_original_deleted(
+        &mut messages,
+        &original.id
+    ));
+    assert!(!super::apply_message_edit(&mut messages, original));
+    let reply = messages[0].reply.as_ref().unwrap();
+    assert!(reply.body.is_none());
+    assert!(reply.author_nickname.is_none());
 }

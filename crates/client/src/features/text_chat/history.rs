@@ -12,6 +12,7 @@ use futures_util::future::{Either, select};
 use crate::features::realtime::{RealtimeConnectionStatus, RealtimeHandle};
 use crate::features::runtime::sleep_duration;
 use crate::features::server_registry::ServerRegistry;
+use crate::features::toast::ToastHandle;
 
 use super::messages::prepend_messages;
 use super::realtime;
@@ -48,10 +49,13 @@ impl HistoryTarget {
 #[derive(Clone, Copy)]
 pub(super) struct HistoryState {
     pub(super) messages: Signal<Vec<TextChatMessage>>,
+    /// Локальный журнал редакций и удалений для согласования всех входящих снимков.
+    pub(super) changes: Signal<super::message_changes::MessageChanges>,
     pub(super) appearing_message_ids: Signal<Vec<String>>,
     pub(super) has_more: Signal<bool>,
     pub(super) initial_loading: Signal<bool>,
-    pub(super) history_error: Signal<Option<String>>,
+    pub(super) initial_error: Signal<Option<String>>,
+    pub(super) toast: ToastHandle,
     pub(super) older_loading: Signal<bool>,
     pub(super) older_error: Signal<Option<String>>,
     pub(super) list_element: Signal<Option<Rc<MountedData>>>,
@@ -62,7 +66,11 @@ pub(super) struct HistoryState {
     pub(super) anchor_elements: super::scroll_anchor_runtime::AnchorElements,
 }
 
-pub(super) fn load_initial_history(target: HistoryTarget, state: HistoryState) {
+pub(super) fn load_initial_history(target: HistoryTarget, mut state: HistoryState) {
+    if *state.initial_loading.peek() || *state.older_loading.peek() {
+        return;
+    }
+    state.initial_loading.set(true);
     spawn(async move {
         if (state.messages)().is_empty() {
             load_initial_history_async(target, state).await;
@@ -74,7 +82,7 @@ pub(super) fn load_initial_history(target: HistoryTarget, state: HistoryState) {
 
 async fn load_initial_history_async(target: HistoryTarget, mut state: HistoryState) {
     state.initial_loading.set(true);
-    state.history_error.set(None);
+    state.initial_error.set(None);
     let server_id = target.server_id.clone();
     let room_id = target.room_id.clone();
     let generation = target.registry.author_role_generation(&server_id);
@@ -93,7 +101,17 @@ async fn load_initial_history_async(target: HistoryTarget, mut state: HistorySta
                 "loaded initial text chat history"
             );
             target.absorb_author_roles(generation, &history);
-            state.messages.set(history.messages);
+            let mut messages = history.messages;
+            for live in (state.messages)() {
+                if let Some(saved) = messages.iter_mut().find(|saved| saved.id == live.id) {
+                    super::message_changes::merge_message_edit(saved, &live);
+                } else {
+                    messages.push(live);
+                }
+            }
+            state.changes.write().reconcile(&mut messages);
+            messages.sort_by(super::history_refresh::compare_message);
+            state.messages.set(messages);
             state.appearing_message_ids.set(Vec::new());
             state.has_more.set(history.has_more);
             state.pending_scroll.set(Some(ScrollCommand::Bottom));
@@ -105,7 +123,7 @@ async fn load_initial_history_async(target: HistoryTarget, mut state: HistorySta
                 room_id = %room_id,
                 "failed to load initial text chat history"
             );
-            state.history_error.set(Some(error.to_string()));
+            state.initial_error.set(Some(error.to_string()));
         }
         Either::Right(((), _)) => {
             warn!(
@@ -114,7 +132,7 @@ async fn load_initial_history_async(target: HistoryTarget, mut state: HistorySta
                 timeout_ms = INITIAL_HISTORY_TIMEOUT.as_millis(),
                 "initial text chat history load timed out"
             );
-            state.history_error.set(Some(
+            state.initial_error.set(Some(
                 "История сообщений не загрузилась вовремя. Попробуй ещё раз.".to_owned(),
             ));
         }
@@ -124,7 +142,7 @@ async fn load_initial_history_async(target: HistoryTarget, mut state: HistorySta
 
 pub(super) fn load_initial_history_when_connected(target: HistoryTarget, mut state: HistoryState) {
     state.initial_loading.set(true);
-    state.history_error.set(None);
+    state.initial_error.set(None);
     let mut statuses = target.realtime.subscribe_connection_status();
     spawn(async move {
         let mut logged_wait = false;
@@ -166,9 +184,12 @@ pub(super) fn load_initial_history_when_connected(target: HistoryTarget, mut sta
             room_id = %target.room_id,
             "realtime status subscription closed before initial text chat history load"
         );
-        state.history_error.set(Some(
-            "Не удалось дождаться соединения. Попробуй ещё раз.".to_owned(),
-        ));
+        let error = "Не удалось дождаться соединения. Попробуй ещё раз.";
+        if state.messages.peek().is_empty() {
+            state.initial_error.set(Some(error.to_owned()));
+        } else {
+            state.toast.error(error);
+        }
         state.initial_loading.set(false);
     });
 }
@@ -201,7 +222,7 @@ pub(super) fn load_older_history(target: HistoryTarget, mut state: HistoryState)
         {
             Ok(history) => {
                 target.absorb_author_roles(generation, &history);
-                prepend_messages(&mut state.messages, history.messages);
+                prepend_messages(&mut state.messages, state.changes, history.messages);
                 state.has_more.set(history.has_more);
                 if let Some((offset_y, height)) = before_scroll {
                     state

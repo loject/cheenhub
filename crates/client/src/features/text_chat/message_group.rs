@@ -28,6 +28,8 @@ pub(crate) fn ChatMessageGroup(
     pinned_message_ids: Vec<String>,
     on_pin_toggle: EventHandler<String>,
     highlighted_message_id: Option<String>,
+    #[props(default)] on_reply: Option<EventHandler<String>>,
+    #[props(default)] on_reply_jump: Option<EventHandler<String>>,
     server_id: String,
     room_id: String,
 ) -> Element {
@@ -92,6 +94,8 @@ pub(crate) fn ChatMessageGroup(
                             can_pin_messages,
                             is_pinned: pinned_message_ids.contains(&message.id),
                             on_pin_toggle: Some(on_pin_toggle),
+                            on_reply,
+                            on_reply_jump,
                             highlighted: highlighted_message_id.as_deref() == Some(message.id.as_str()),
                             for attachment in message.attachments.iter().cloned() {
                                 super::image_attachment::ChatImageAttachment {

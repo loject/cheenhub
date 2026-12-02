@@ -18,6 +18,8 @@ pub(crate) struct TextMessage {
     pub(crate) author_nickname: String,
     /// Тело сообщения.
     pub(crate) body: String,
+    /// Идентификатор оригинала, на который отвечает сообщение.
+    pub(crate) reply_to_message_id: Option<Uuid>,
     /// Вложения-изображения, включенные в сообщение.
     pub(crate) attachments: Vec<ChatAttachment>,
     /// Временная метка создания сообщения.

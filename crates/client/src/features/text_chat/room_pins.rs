@@ -27,6 +27,7 @@ pub(super) struct RoomPinsTarget {
 #[derive(Clone, Copy)]
 pub(super) struct RoomPinsState {
     pins: Signal<Vec<PinnedTextMessage>>,
+    changes: Signal<super::message_changes::MessageChanges>,
     loading: Signal<bool>,
     error: Signal<Option<String>>,
     action_error: Signal<Option<String>>,
@@ -37,9 +38,13 @@ pub(super) struct RoomPinsState {
 }
 
 /// Подписывается на изменения закреплений и восстанавливает их после переподключения.
-pub(super) fn use_room_pins(target: RoomPinsTarget) -> RoomPinsState {
+pub(super) fn use_room_pins(
+    target: RoomPinsTarget,
+    changes: Signal<super::message_changes::MessageChanges>,
+) -> RoomPinsState {
     let state = RoomPinsState {
         pins: use_signal(Vec::new),
+        changes,
         loading: use_signal(|| true),
         error: use_signal(|| None),
         action_error: use_signal(|| None),
@@ -176,7 +181,9 @@ impl RoomPinsState {
                             &authors,
                             &snapshot.author_role_ids,
                         );
-                        self.pins.set(snapshot.messages);
+                        let mut pins = snapshot.messages;
+                        self.reconcile_pins(&mut pins);
+                        self.pins.set(pins);
                         self.limit.set(snapshot.limit);
                     }
                     Err(error) => {
@@ -257,10 +264,30 @@ impl RoomPinsState {
         });
     }
 
-    fn upsert(mut self, pin: PinnedTextMessage) {
+    fn reconcile_pins(mut self, pins: &mut Vec<PinnedTextMessage>) {
+        let mut messages = pins
+            .iter()
+            .map(|pin| pin.message.clone())
+            .collect::<Vec<_>>();
+        self.changes.write().reconcile(&mut messages);
+        pins.retain_mut(|pin| {
+            if let Some(message) = messages.iter().find(|message| message.id == pin.message.id) {
+                pin.message.clone_from(message);
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    fn upsert(mut self, mut pin: PinnedTextMessage) {
         let mut all = self.pins.read().to_vec();
+        if let Some(existing) = all.iter().find(|entry| entry.message.id == pin.message.id) {
+            super::message_changes::merge_message_edit(&mut pin.message, &existing.message);
+        }
         all.retain(|entry| entry.message.id != pin.message.id);
         all.push(pin);
+        self.reconcile_pins(&mut all);
         all.sort_by(|left, right| {
             right
                 .pinned_at
@@ -286,6 +313,23 @@ impl RoomPinsState {
             self.pins.set(pins);
             let next_revision = self.revision.peek().wrapping_add(1);
             self.revision.set(next_revision);
+        }
+    }
+
+    /// Удаляет содержимое цитат оригинала после подтверждённого удаления.
+    pub(super) fn original_deleted(mut self, message_id: &str) {
+        let mut all = self.pins.read().to_vec();
+        let mut changed = false;
+        for pin in &mut all {
+            changed |= super::messages::mark_reply_original_deleted(
+                std::slice::from_mut(&mut pin.message),
+                message_id,
+            );
+        }
+        if changed {
+            self.pins.set(all);
+            let next = self.revision.peek().wrapping_add(1);
+            self.revision.set(next);
         }
     }
 

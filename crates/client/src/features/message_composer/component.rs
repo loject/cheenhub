@@ -106,6 +106,18 @@ pub(crate) fn MessageComposer(
     let emoji_current = component_current.clone();
     rsx! {
         div { class: shell_class,
+            div { class: "mx-auto min-w-0 w-full max-w-5xl",
+                super::reply_preview::ReplyPreview {
+                    target: (state.reply_target)(),
+                    busy: (state.is_sending)(),
+                    on_cancel: move |_| {
+                        if !(state.is_sending)() {
+                            state.reply_target.set(None);
+                            debug!("message reply canceled");
+                        }
+                    },
+                }
+            }
             div { class: "relative mx-auto min-w-0 w-full max-w-5xl space-y-2",
                 if (state.is_reading_clipboard)() {
                     div { class: "flex items-center gap-2 px-2 text-[11px] text-zinc-400", role: "status", "aria-live": "polite",

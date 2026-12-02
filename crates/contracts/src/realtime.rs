@@ -43,8 +43,9 @@ pub use text_chat::{
     DeleteMessageAccepted, EditMessage, EditMessageAccepted, ListPinnedMessages, LoadChatImage,
     LoadRoomHistory, MessageDeletedPayload, PinMessage, PinMessageAccepted, PinnedMessages,
     PinnedTextMessage, ResolveAuthorRoles, RoomHistory, SendMessage, SendMessageAccepted,
-    StartTyping, StopTyping, TextChatImageAttachment, TextChatKind, TextChatMessage, TypingChanged,
-    TypingSnapshot, TypingSnapshotRequest, UnpinMessage, UnpinMessageAccepted, UploadChatImage,
+    StartTyping, StopTyping, TextChatImageAttachment, TextChatKind, TextChatMessage, TextChatReply,
+    TypingChanged, TypingSnapshot, TypingSnapshotRequest, UnpinMessage, UnpinMessageAccepted,
+    UploadChatImage,
 };
 pub use typing::TypingAuthor;
 pub use voice_chat::{

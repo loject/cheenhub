@@ -20,6 +20,11 @@ pub(crate) enum ScrollCommand {
     Restore {
         anchor: super::scroll_anchor::ScrollAnchor,
     },
+    /// Переходит к выбранному сообщению с учётом расстояния и предпочтений движения.
+    Jump {
+        /// Целевое сообщение и версия пользовательского взаимодействия.
+        anchor: super::scroll_anchor::ScrollAnchor,
+    },
 }
 
 pub(super) async fn update_scroll_state(
@@ -92,7 +97,7 @@ pub(crate) async fn apply_scroll_command(element: Rc<MountedData>, command: Scro
                 )
                 .await;
         }
-        ScrollCommand::Restore { .. } => {
+        ScrollCommand::Restore { .. } | ScrollCommand::Jump { .. } => {
             // Якорь применяется реестром сообщений после монтирования целевой группы.
         }
         ScrollCommand::Preserve { offset_y, height } => {

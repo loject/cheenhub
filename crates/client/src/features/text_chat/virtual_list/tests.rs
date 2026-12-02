@@ -68,6 +68,7 @@ fn rows(count: usize) -> Vec<String> {
 
 fn message(id: &str, author: &str, created_at: &str) -> TextChatMessage {
     TextChatMessage {
+        reply: None,
         id: id.to_owned(),
         server_id: "server".to_owned(),
         room_id: "room".to_owned(),

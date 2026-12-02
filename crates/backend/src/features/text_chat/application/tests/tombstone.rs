@@ -14,6 +14,7 @@ async fn history_author_mask_tracks_deletion_and_restoration() {
     let author_user_id = Uuid::parse_str(&auth.user.id).unwrap();
     let now = Utc::now();
     let messages = vec![TextMessage {
+        reply_to_message_id: None,
         id: Uuid::new_v4(),
         server_id: Uuid::new_v4(),
         room_id: Uuid::new_v4(),

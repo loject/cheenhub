@@ -272,6 +272,7 @@ fn clear_appearing_after(mut appearing_message_ids: Signal<Vec<String>>, message
 
 pub(super) fn dm_as_text_message(message: DmMessageSummary) -> TextChatMessage {
     TextChatMessage {
+        reply: None,
         id: message.id,
         server_id: String::new(),
         room_id: message.conversation_id.clone(),

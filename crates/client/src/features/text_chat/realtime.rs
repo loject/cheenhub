@@ -71,6 +71,7 @@ pub(crate) async fn send_text_message(
     room_id: String,
     body: String,
     attachment_id: Option<String>,
+    reply_to_message_id: Option<String>,
 ) -> Result<SendMessageAccepted, RealtimeError> {
     realtime
         .request(
@@ -81,6 +82,7 @@ pub(crate) async fn send_text_message(
                 room_id,
                 body,
                 attachment_ids: attachment_id.into_iter().collect(),
+                reply_to_message_id,
             },
         )
         .await

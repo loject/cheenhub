@@ -51,8 +51,18 @@ pub(crate) struct TextMessagePage {
 /// Граница хранилища текстового чата.
 #[async_trait]
 pub(crate) trait TextChatStore: Send + Sync {
-    /// Вставляет заранее собранное текстовое сообщение.
-    async fn insert_text_message(&self, message: TextMessage) -> anyhow::Result<()>;
+    /// Атомарно вставляет сообщение, проверяя доступность оригинала в той же комнате.
+    ///
+    /// Возвращает false, если указанный оригинал отсутствует или удалён.
+    async fn insert_text_message(&self, message: TextMessage) -> anyhow::Result<bool>;
+
+    /// Загружает неудалённые оригиналы ответов в пределах одного сервера и комнаты.
+    async fn reply_originals(
+        &self,
+        server_id: &Uuid,
+        room_id: &Uuid,
+        message_ids: &[Uuid],
+    ) -> anyhow::Result<Vec<TextMessage>>;
 
     /// Вставляет метаданные вложения чата.
     async fn insert_chat_attachment(&self, attachment: NewChatAttachment) -> anyhow::Result<()>;

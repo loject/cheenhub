@@ -1,7 +1,7 @@
 //! Согласование загруженной истории после восстановления realtime.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use cheenhub_contracts::realtime::{RoomHistory, TextChatMessage};
 use dioxus::prelude::*;
@@ -10,10 +10,7 @@ use futures_util::future::{Either, select};
 use futures_util::{FutureExt, StreamExt};
 
 use super::history::{HistoryState, HistoryTarget, INITIAL_HISTORY_TIMEOUT};
-use super::{
-    messages::apply_message_edit, realtime, scroll::ScrollCommand,
-    scroll_anchor_runtime::capture_anchor,
-};
+use super::{realtime, scroll::ScrollCommand, scroll_anchor_runtime::capture_anchor};
 use crate::features::realtime::RealtimeError;
 use crate::features::runtime::sleep_duration;
 
@@ -59,18 +56,28 @@ impl HistoryRefresh {
     }
 
     /// Применяет удаления сервера и сохраняет сообщения, пришедшие во время загрузки.
-    pub(super) fn finish(mut self, current: Vec<TextChatMessage>) -> (Vec<TextChatMessage>, bool) {
+    pub(super) fn finish(
+        mut self,
+        current: Vec<TextChatMessage>,
+        changes: &mut super::message_changes::MessageChanges,
+    ) -> (Vec<TextChatMessage>, bool) {
         if let Some(oldest) = self.saved.first() {
             let before_trim = self.messages.len();
             self.messages
                 .retain(|message| !compare_message(message, oldest).is_lt());
             self.has_more |= self.messages.len() < before_trim;
         }
-        let current_edits = current
+        // Восстановленный диапазон покрывает прежнюю историю целиком.
+        let server_ids = self
+            .messages
             .iter()
-            .filter(|message| message.edited_at.is_some())
-            .cloned()
-            .collect::<Vec<_>>();
+            .map(|message| message.id.as_str())
+            .collect::<HashSet<_>>();
+        for saved in &self.saved {
+            if !server_ids.contains(saved.id.as_str()) {
+                changes.record_deletion(&saved.id);
+            }
+        }
         let current_ids = current
             .iter()
             .map(|message| message.id.as_str())
@@ -83,28 +90,39 @@ impl HistoryRefresh {
         self.messages.retain(|message| {
             !saved_ids.contains(message.id.as_str()) || current_ids.contains(message.id.as_str())
         });
-        let mut merged_ids = self
+        let mut indices = self
             .messages
             .iter()
-            .map(|message| message.id.clone())
-            .collect::<HashSet<_>>();
+            .enumerate()
+            .map(|(index, message)| (message.id.clone(), index))
+            .collect::<HashMap<_, _>>();
         for message in current {
-            if !saved_ids.contains(message.id.as_str()) && merged_ids.insert(message.id.clone()) {
-                self.messages.push(message);
+            match indices.entry(message.id.clone()) {
+                Entry::Occupied(index) => {
+                    super::message_changes::merge_message_edit(
+                        &mut self.messages[*index.get()],
+                        &message,
+                    );
+                }
+                Entry::Vacant(index) if !saved_ids.contains(message.id.as_str()) => {
+                    index.insert(self.messages.len());
+                    self.messages.push(message);
+                }
+                Entry::Vacant(_) => {}
             }
         }
-        for live in &current_edits {
-            apply_message_edit(&mut self.messages, live.clone());
+        for id in &self.deleted_ids {
+            changes.record_deletion(id);
         }
-        self.messages
-            .retain(|message| !self.deleted_ids.contains(&message.id));
+        changes.reconcile(&mut self.messages);
         self.messages.sort_by(compare_message);
         self.messages.dedup_by(|left, right| left.id == right.id);
         (self.messages, self.has_more)
     }
 }
 
-fn compare_message(left: &TextChatMessage, right: &TextChatMessage) -> Ordering {
+/// Сравнивает серверные сообщения по фактическому времени создания и стабильному ID.
+pub(super) fn compare_message(left: &TextChatMessage, right: &TextChatMessage) -> Ordering {
     match (
         chrono::DateTime::parse_from_rfc3339(&left.created_at),
         chrono::DateTime::parse_from_rfc3339(&right.created_at),
@@ -118,7 +136,7 @@ fn compare_message(left: &TextChatMessage, right: &TextChatMessage) -> Ordering 
 /// Восстанавливает историю без потери загруженных страниц и принудительного перехода вниз.
 pub(super) async fn refresh_history(target: HistoryTarget, mut state: HistoryState) {
     state.initial_loading.set(true);
-    state.history_error.set(None);
+    state.initial_error.set(None);
     let saved = (state.messages)();
     let mut events = realtime::subscribe_text_chat(&target.realtime);
     let result = {
@@ -145,7 +163,8 @@ pub(super) async fn refresh_history(target: HistoryTarget, mut state: HistorySta
                     refresh.record_deletion(payload.message_id);
                 }
             }
-            let (messages, has_more) = refresh.finish((state.messages)());
+            let (messages, has_more) =
+                refresh.finish((state.messages)(), &mut state.changes.write());
             info!(server_id = %target.server_id, room_id = %target.room_id, messages = messages.len(),
                 "restored text chat history after realtime reconnect");
             let ids = messages
@@ -170,15 +189,13 @@ pub(super) async fn refresh_history(target: HistoryTarget, mut state: HistorySta
         }
         Some(Err(error)) => {
             warn!(%error, server_id = %target.server_id, room_id = %target.room_id, "failed to restore text chat history");
-            state.history_error.set(Some(
-                "Не удалось обновить сообщения. Попробуй ещё раз.".to_owned(),
-            ));
+            let error = "Не удалось обновить сообщения. Попробуй ещё раз.";
+            state.toast.error(error);
         }
         None => {
             warn!(server_id = %target.server_id, room_id = %target.room_id, "text chat history restore timed out");
-            state.history_error.set(Some(
-                "Обновление сообщений заняло слишком много времени. Попробуй ещё раз.".to_owned(),
-            ));
+            let error = "Обновление сообщений заняло слишком много времени. Попробуй ещё раз.";
+            state.toast.error(error);
         }
     }
     state.initial_loading.set(false);

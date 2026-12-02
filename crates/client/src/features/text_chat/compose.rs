@@ -8,15 +8,12 @@ use crate::features::message_composer::MessageOperations;
 use crate::features::message_composer::pending_attachment::PendingImageAttachment;
 use crate::features::realtime::RealtimeHandle;
 use crate::features::typing::TypingNotifier;
-use cheenhub_contracts::realtime::TextChatMessage;
 
 pub(super) fn use_room_message_operations(
     realtime: RealtimeHandle,
     server_id: String,
     room_id: String,
-    mut messages: Signal<Vec<TextChatMessage>>,
-    mut appearing_message_ids: Signal<Vec<String>>,
-    mut pending_scroll: Signal<Option<ScrollCommand>>,
+    history: super::history::HistoryState,
     typing: TypingNotifier,
 ) -> MessageOperations {
     let upload_realtime = realtime.clone();
@@ -43,17 +40,19 @@ pub(super) fn use_room_message_operations(
         }
         .boxed_local()
     });
-    let send = use_callback(move |(body, attachment_id): (String, Option<String>)| {
-        let realtime = realtime.clone();
-        let server_id = server_id.clone();
-        let room_id = room_id.clone();
-        async move {
+    let send = use_callback(
+        move |(body, attachment_id, reply_id): (String, Option<String>, Option<String>)| {
+            let realtime = realtime.clone();
+            let server_id = server_id.clone();
+            let room_id = room_id.clone();
+            async move {
             let accepted = realtime::send_text_message(
                 &realtime,
                 server_id.clone(),
                 room_id.clone(),
                 body,
                 attachment_id,
+                reply_id,
             )
             .await
             .map_err(|error| {
@@ -61,13 +60,15 @@ pub(super) fn use_room_message_operations(
                 error.to_string()
             })?;
             debug!(%server_id, %room_id, message_id = %accepted.message.id, "room message sent");
-            if append_message(&mut messages, &mut appearing_message_ids, accepted.message) {
-                pending_scroll.set(Some(ScrollCommand::Bottom));
+            let mut history = history;
+            if append_message(&mut history.messages, &mut history.appearing_message_ids, history.changes, accepted.message) {
+                history.pending_scroll.set(Some(ScrollCommand::Bottom));
             }
             Ok(())
         }
         .boxed_local()
-    });
+        },
+    );
     MessageOperations {
         upload,
         send,

@@ -56,6 +56,7 @@ async fn owner_can_send_and_load_room_messages() {
         &auth.user,
         &user_id,
         SendMessage {
+            reply_to_message_id: None,
             server_id: server_id.clone(),
             room_id: room_id.clone(),
             body: "  hello wt  ".to_owned(),
@@ -115,6 +116,7 @@ async fn non_member_cannot_load_or_send() {
         &outsider.user,
         &outsider_id,
         SendMessage {
+            reply_to_message_id: None,
             server_id,
             room_id,
             body: "hello".to_owned(),
@@ -153,6 +155,7 @@ async fn voice_room_rejects_text_chat() {
         &auth.user,
         &user_id,
         SendMessage {
+            reply_to_message_id: None,
             server_id,
             room_id,
             body: "hello".to_owned(),
@@ -185,6 +188,7 @@ async fn message_body_is_required_and_limited() {
             &auth.user,
             &user_id,
             SendMessage {
+                reply_to_message_id: None,
                 server_id: server_id.clone(),
                 room_id: room_id.clone(),
                 body,
@@ -210,6 +214,7 @@ async fn owner_can_write_in_room_without_selected_roles() {
         &auth.user,
         &user_id,
         SendMessage {
+            reply_to_message_id: None,
             server_id,
             room_id,
             body: "owner message".to_owned(),
@@ -248,6 +253,7 @@ async fn member_without_role_cannot_write_but_can_read() {
         &member.user,
         &member_id,
         SendMessage {
+            reply_to_message_id: None,
             server_id: server_id.clone(),
             room_id: room_id.clone(),
             body: "blocked".to_owned(),
@@ -343,6 +349,7 @@ async fn member_with_selected_role_can_write() {
         &member.user,
         &member_id,
         SendMessage {
+            reply_to_message_id: None,
             server_id,
             room_id,
             body: "editor message".to_owned(),
@@ -409,6 +416,7 @@ async fn role_changes_do_not_embed_colors_in_new_or_reloaded_messages() {
         &member.user,
         &member_id,
         SendMessage {
+            reply_to_message_id: None,
             server_id: server_id.clone(),
             room_id: room_id.clone(),
             body: "hello".to_owned(),
@@ -512,6 +520,7 @@ async fn owner_role_color_is_not_embedded_in_message() {
         &owner.user,
         &owner_id,
         SendMessage {
+            reply_to_message_id: None,
             server_id,
             room_id,
             body: "owner".to_owned(),

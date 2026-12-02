@@ -5,8 +5,8 @@ use cheenhub_contracts::rest::AuthUser;
 use uuid::Uuid;
 
 use super::{
-    TextChatApplicationError, ensure_room_write_allowed, fanout_room_message, message_summary,
-    parse_id,
+    TextChatApplicationError, ensure_room_write_allowed, fanout_room_message,
+    message_summary::committed_message_summary, parse_id,
 };
 use crate::features::text_chat::validation;
 use crate::state::AppState;
@@ -56,7 +56,7 @@ pub(crate) async fn edit_message(
             TextChatApplicationError::NotFound("Сообщение не найдено или уже удалено.".to_owned())
         })?;
 
-    let payload = message_summary(&updated, user.avatar_url.clone());
+    let payload = committed_message_summary(state, &updated, user.avatar_url.clone()).await;
     tracing::debug!(%server_id, %room_id, %message_id, %user_id, "edited text chat message");
 
     if let Err(error) =

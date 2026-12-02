@@ -22,6 +22,7 @@ mod edits;
 mod history;
 mod messages;
 mod pins;
+mod replies;
 mod tombstone;
 
 pub(super) fn state() -> AppState {

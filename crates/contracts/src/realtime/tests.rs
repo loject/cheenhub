@@ -539,6 +539,7 @@ fn voice_room_snapshot_accepts_legacy_payload_without_audio_bitrate() {
 #[test]
 fn avatar_fields_round_trip_in_realtime_payloads() {
     let message = TextChatMessage {
+        reply: None,
         id: Uuid::new_v4().to_string(),
         server_id: Uuid::new_v4().to_string(),
         room_id: Uuid::new_v4().to_string(),
@@ -606,4 +607,48 @@ fn message_edited_kind_and_optional_edit_timestamp_preserve_wire_compatibility()
     });
     let message: TextChatMessage = serde_json::from_value(legacy).expect("legacy message decodes");
     assert_eq!(message.edited_at, None);
+}
+
+#[test]
+fn room_reply_fields_are_backward_compatible() {
+    let legacy = serde_json::json!({"server_id":"server", "room_id":"room", "body":"text"});
+    let mut request: SendMessage = serde_json::from_value(legacy).unwrap();
+    assert!(request.reply_to_message_id.is_none());
+    assert!(
+        serde_json::to_value(&request)
+            .unwrap()
+            .get("reply_to_message_id")
+            .is_none()
+    );
+    request.reply_to_message_id = Some("original".to_owned());
+    assert_eq!(
+        serde_json::from_value::<SendMessage>(serde_json::to_value(&request).unwrap()).unwrap(),
+        request
+    );
+    let legacy = serde_json::json!({"id":"message", "server_id":"server", "room_id":"room", "author_user_id":"user", "author_nickname":"author", "author_avatar_url":null, "body":"text", "created_at":"2026-11-29T00:00:00Z"});
+    let mut message: TextChatMessage = serde_json::from_value(legacy).unwrap();
+    assert!(message.reply.is_none());
+    assert!(
+        serde_json::to_value(&message)
+            .unwrap()
+            .get("reply")
+            .is_none()
+    );
+    for (author_nickname, body) in [
+        (Some("author".to_owned()), Some("original body".to_owned())),
+        (None, None),
+    ] {
+        message.reply = Some(TextChatReply {
+            message_id: "original".to_owned(),
+            author_nickname,
+            body,
+            edited_at: None,
+            unavailable: false,
+        });
+        assert_eq!(
+            serde_json::from_value::<TextChatMessage>(serde_json::to_value(&message).unwrap())
+                .unwrap(),
+            message
+        );
+    }
 }

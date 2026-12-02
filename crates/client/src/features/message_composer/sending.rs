@@ -59,6 +59,7 @@ pub(super) fn submit_message(
     }
     let body = (state.draft)().trim().to_owned();
     let attachment = (state.pending_attachment)();
+    let mut reply_id = (state.reply_target)().map(|target| target.message_id);
     state.status.set(String::new());
     state.is_sending.set(true);
     let guard = SendingGuard(state.is_sending);
@@ -96,11 +97,17 @@ pub(super) fn submit_message(
             }
             match operations
                 .send
-                .call((part.trim().to_owned(), image_id.clone()))
+                .call((part.trim().to_owned(), image_id.clone(), reply_id.clone()))
                 .await
             {
                 Ok(()) => {
                     sent_parts += 1;
+                    if let Some(sent_reply) = reply_id.take()
+                        && (state.reply_target)()
+                            .is_some_and(|target| target.message_id == sent_reply)
+                    {
+                        state.reply_target.set(None);
+                    }
                     if image_id.take().is_some() {
                         state.pending_attachment.set(None);
                     }

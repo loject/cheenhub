@@ -1,18 +1,16 @@
 //! Компонент панели текстового чата комнаты.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use cheenhub_contracts::realtime::TextChatMessage;
 use dioxus::prelude::*;
-use futures_util::StreamExt;
 
 use crate::features::app::components::app_shell::ActiveRoom;
 use crate::features::app::current_user::CurrentUserContext;
 use crate::features::message_composer::{MessageComposeState, MessageComposer};
 use crate::features::realtime::RealtimeHandle;
-use crate::features::runtime::sleep_duration;
 use crate::features::server_registry::ServerRegistry;
+use crate::features::toast::ToastHandle;
 use crate::features::typing::{
     TypingIndicator, TypingTarget, TypingTransport, use_typing_notifier, use_typing_participants,
 };
@@ -25,10 +23,9 @@ use super::history::{
 };
 use super::history_status::ChatHistoryStatus;
 use super::message_edit_dialog::InlineMessageEditState;
-use super::messages::{append_message, apply_message_edit, remove_message};
-use super::pin_navigation::use_pin_navigation;
+use super::message_navigation::use_message_navigation;
 use super::pins_panel::{PinListAction, PinnedMessagesPanel};
-use super::realtime::{self, TextChatEvent};
+use super::realtime;
 use super::room_pins::{RoomPinsTarget, use_room_pins};
 use super::scroll::{ScrollCommand, update_scroll_state};
 use super::{
@@ -41,6 +38,7 @@ use super::{
 pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) -> Element {
     let realtime = use_context::<RealtimeHandle>();
     let registry = use_context::<ServerRegistry>();
+    let toast = use_context::<ToastHandle>();
     let permissions = registry.permissions(&server_id);
     let current_user = use_context::<CurrentUserContext>().require_user();
     let room_compose_state = use_context::<MessageComposeState>();
@@ -50,13 +48,14 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
         server_id: server_id.clone(),
         room_id: room.id.clone(),
     };
-    let pins_state = use_room_pins(pins_target.clone());
-    let pin_navigation = use_pin_navigation();
-    let mut messages = use_signal(Vec::<TextChatMessage>::new);
+    let changes = use_signal(super::message_changes::MessageChanges::default);
+    let pins_state = use_room_pins(pins_target.clone(), changes);
+    let message_navigation = use_message_navigation();
+    let messages = use_signal(Vec::<TextChatMessage>::new);
     let mut editing_message = use_signal(|| None::<TextChatMessage>);
     let mut edit_saving = use_signal(|| false);
     let mut edit_error = use_signal(|| None::<String>);
-    let mut appearing_message_ids = use_signal(Vec::<String>::new);
+    let appearing_message_ids = use_signal(Vec::<String>::new);
     let mut removing_message_ids = use_signal(Vec::<String>::new);
     use_author_role_resolution(
         AuthorRolesTarget {
@@ -70,7 +69,7 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
     );
     let initial_loading = use_signal(|| true);
     let older_loading = use_signal(|| false);
-    let history_error = use_signal(|| None::<String>);
+    let initial_error = use_signal(|| None::<String>);
     let older_error = use_signal(|| None::<String>);
     let has_more = use_signal(|| false);
     let is_near_bottom = use_signal(|| true);
@@ -78,11 +77,13 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
     let (history_overflowing, measure_history) = use_history_overflow(list_element);
     let mut pending_scroll = use_signal(|| None::<ScrollCommand>);
     let virtual_layout = use_signal(VirtualChatLayout::default);
+    let mut motion_probe = use_signal(|| None::<Rc<MountedData>>);
     let anchor_elements = super::scroll_anchor_runtime::use_anchor_elements(
         list_element,
         pending_scroll,
         messages,
         virtual_layout,
+        motion_probe,
     );
     let event_room_id = room.id.clone();
     let event_server_id = server_id.clone();
@@ -115,10 +116,12 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
     };
     let history_state = HistoryState {
         messages,
+        changes,
         appearing_message_ids,
         has_more,
         initial_loading,
-        history_error,
+        initial_error,
+        toast,
         older_loading,
         older_error,
         list_element,
@@ -141,7 +144,7 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
     let removing_message_ids_list = removing_message_ids();
     let rendered_messages = messages();
     let pinned_message_ids = pins_state.ids();
-    let highlighted_message_id = pin_navigation.highlighted();
+    let highlighted_message_id = message_navigation.highlighted();
     let has_messages = !rendered_messages.is_empty();
     let message_groups = prepare_text_chat_groups(&rendered_messages);
     let message_group_ids = message_groups
@@ -154,54 +157,18 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
         load_initial_history_when_connected(history_target, history_state);
     });
 
-    use_hook(move || {
-        let realtime = event_realtime.clone();
-        spawn(async move {
-            let mut receiver = realtime::subscribe_text_chat(&realtime);
-            while let Some(event) = receiver.next().await {
-                match event {
-                    TextChatEvent::Created(message) => {
-                        if message.room_id == event_room_id
-                            && append_message(&mut messages, &mut appearing_message_ids, message)
-                            && is_near_bottom()
-                        {
-                            pending_scroll.set(Some(ScrollCommand::Bottom));
-                        }
-                    }
-                    TextChatEvent::Edited(message) => {
-                        if message.server_id == event_server_id && message.room_id == event_room_id
-                        {
-                            let mut current = messages();
-                            if apply_message_edit(&mut current, message.clone()) {
-                                messages.set(current);
-                                debug!(server_id = %event_server_id, room_id = %event_room_id, message_id = %message.id, "applied realtime room message edit");
-                            }
-                            pins_state.apply_edited_message(&message);
-                        }
-                    }
-                    TextChatEvent::Deleted(payload) => {
-                        if payload.room_id == event_room_id && payload.server_id == event_server_id
-                        {
-                            let message_id = payload.message_id.clone();
-                            if editing_message()
-                                .as_ref()
-                                .is_some_and(|active| active.id == message_id)
-                            {
-                                editing_message.set(None);
-                            }
-                            pins_state.remove(&message_id);
-                            removing_message_ids.write().push(message_id.clone());
-                            spawn(async move {
-                                sleep_duration(Duration::from_millis(220)).await;
-                                remove_message(&mut messages, &message_id);
-                                removing_message_ids.write().retain(|id| id != &message_id);
-                            });
-                        }
-                    }
-                }
-            }
-        });
-    });
+    super::room_events::use_room_events(
+        HistoryTarget {
+            realtime: event_realtime,
+            registry,
+            server_id: event_server_id,
+            room_id: event_room_id,
+        },
+        history_state,
+        pins_state,
+        removing_message_ids,
+        editing_message,
+    );
 
     let typing_target = TypingTarget::Room {
         server_id: server_id.clone(),
@@ -215,9 +182,7 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
         realtime.clone(),
         send_server_id,
         send_room_id,
-        messages,
-        appearing_message_ids,
-        pending_scroll,
+        history_state,
         typing,
     );
     let load_older = use_callback(move |_| {
@@ -227,14 +192,34 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
         let realtime = delete_realtime.clone();
         let server_id = delete_server_id.clone();
         let room_id = delete_room_id.clone();
+        if removing_message_ids.peek().contains(&message_id) {
+            return;
+        }
         removing_message_ids.write().push(message_id.clone());
         spawn(async move {
-            let _ =
-                realtime::delete_text_message(&realtime, server_id, room_id, message_id.clone())
-                    .await;
-            sleep_duration(Duration::from_millis(220)).await;
-            remove_message(&mut messages, &message_id);
-            removing_message_ids.write().retain(|id| id != &message_id);
+            match realtime::delete_text_message(
+                &realtime,
+                server_id.clone(),
+                room_id.clone(),
+                message_id.clone(),
+            )
+            .await
+            {
+                Ok(_) => super::room_events::apply_deletion(
+                    history_state,
+                    pins_state,
+                    removing_message_ids,
+                    editing_message,
+                    message_id,
+                ),
+                Err(error) => {
+                    warn!(%server_id, %room_id, %message_id, %error, "room message deletion failed");
+                    if !history_state.changes.peek().is_deleted(&message_id) {
+                        removing_message_ids.write().retain(|id| id != &message_id);
+                        toast.error("Не удалось удалить сообщение. Попробуй ещё раз.");
+                    }
+                }
+            }
         });
     });
     let on_start_edit = use_callback(move |message_id: String| {
@@ -279,12 +264,7 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
             .await
             {
                 Ok(accepted) => {
-                    let updated = accepted.message;
-                    let mut current = messages();
-                    if apply_message_edit(&mut current, updated.clone()) {
-                        messages.set(current);
-                    }
-                    pins_state.apply_edited_message(&updated);
+                    super::room_events::apply_edit(history_state, pins_state, accepted.message);
                     editing_message.set(None);
                     debug!(%server_id, %room_id, %message_id, "room message edit accepted");
                 }
@@ -317,18 +297,21 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
         server_id: server_id.clone(),
         room_id: room.id.clone(),
     };
-    let retry_target = HistoryTarget {
-        realtime: realtime.clone(),
-        registry,
-        server_id: server_id.clone(),
-        room_id: room.id.clone(),
-    };
+    let on_reply_jump = super::reply_actions::use_reply_jump(
+        navigation_target.clone(),
+        history_state,
+        anchor_elements,
+        message_navigation,
+    );
+    let on_reply = super::reply_actions::use_reply_selection(room_compose_state, messages);
+    let retry_target = navigation_target.clone();
 
     let pin_previews = pins_state.previews();
     let show_pinned_panel = !pin_previews.is_empty();
 
     rsx! {
         div { class: "relative flex h-full min-h-0 min-w-0 w-full flex-col bg-[#08090b]",
+            div { class: "chat-motion-probe", "aria-hidden": "true", onmounted: move |event| motion_probe.set(Some(event.data.clone())) }
             if show_pinned_panel {
                 div { class: "absolute inset-x-0 top-0 z-30",
                     PinnedMessagesPanel {
@@ -339,12 +322,12 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
                         limit: pins_state.limit(),
                         can_unpin: permissions.can_pin_messages,
                         busy_message_id: pins_state.busy(),
-                        navigating_message_id: pin_navigation.busy(),
-                        navigation_error: pin_navigation.error(),
+                        navigating_message_id: message_navigation.busy(),
+                        navigation_error: message_navigation.error(),
                         on_action: move |action| match action {
                             PinListAction::Retry => pins_state.refresh(list_pins_target.clone()),
                             PinListAction::Unpin(message_id) => pins_state.unpin(list_pins_target.clone(), message_id),
-                            PinListAction::Navigate(message_id) => pin_navigation.jump(
+                            PinListAction::Navigate(message_id) => message_navigation.jump(
                                 navigation_target.clone(), history_state, anchor_elements, message_id,
                             ),
                         },
@@ -398,10 +381,10 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
                         }
                     }
                     ChatHistoryStatus {
-                        loading: initial_loading(), error: history_error(), has_messages,
+                        loading: initial_loading(), initial_error: initial_error(), has_messages,
                         on_retry: move |_| load_initial_history(retry_target.clone(), history_state),
                     }
-                    if !has_messages && !initial_loading() && history_error().is_none() {
+                    if !has_messages && !initial_loading() && initial_error().is_none() {
                         div { class: "mx-auto flex max-w-md flex-col items-center px-6 py-12 text-center",
                             div { class: "mb-4 flex h-12 w-12 items-center justify-center rounded-[16px] bg-blue-500/10 text-[24px] font-light text-blue-400 shadow-[0_0_0_1px_rgba(96,165,250,0.16)]", "#" }
                             p { class: "text-[15px] font-semibold tracking-[-0.02em] text-zinc-100", "Здесь начнётся разговор" }
@@ -433,6 +416,8 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
                                         on_delete: move |id| on_delete_message.call(id),
                                         on_edit: if room.can_write { Some(on_start_edit) } else { None },
                                         inline_edit: inline_edit.clone(),
+                                        on_reply: if room.can_write { Some(on_reply) } else { None },
+                                        on_reply_jump: Some(on_reply_jump),
                                         can_pin_messages: permissions.can_pin_messages && pins_state.busy().is_none(),
                                         pinned_message_ids: pinned_message_ids.clone(),
                                         on_pin_toggle: move |id| on_toggle_pin.call(id),
@@ -463,6 +448,9 @@ pub(crate) fn ChatRoomPanel(server_id: String, room: ActiveRoom, compact: bool) 
                     }
                 }
                 }
+            }
+            if let Some(error) = message_navigation.error() {
+                p { class: "px-4 py-1 text-xs text-red-300", role: "status", "{error}" }
             }
             TypingIndicator { typers: typing_participants() }
             if !room.can_write {

@@ -27,7 +27,7 @@ impl AnchorElements {
     pub(super) fn jump_command(self, message_id: String) -> ScrollCommand {
         self.interacted();
         let revision = *self.revision.peek();
-        ScrollCommand::Restore {
+        ScrollCommand::Jump {
             anchor: ScrollAnchor {
                 message_id,
                 inside_y: 0.0,
@@ -49,6 +49,7 @@ pub(super) fn use_anchor_elements(
     mut pending: Signal<Option<ScrollCommand>>,
     messages: Signal<Vec<TextChatMessage>>,
     mut layout: Signal<super::VirtualChatLayout>,
+    motion_probe: Signal<Option<Rc<MountedData>>>,
 ) -> AnchorElements {
     let rows = use_signal(HashMap::new);
     let revision = use_signal(|| 0);
@@ -68,10 +69,17 @@ pub(super) fn use_anchor_elements(
         }
         let Some(command) = command else { return };
         let Some(list) = list.cloned() else { return };
-        if let ScrollCommand::Restore { ref anchor } = command {
+        if let ScrollCommand::Restore { ref anchor } | ScrollCommand::Jump { ref anchor } = command
+        {
             if !elements.is_current(anchor) {
                 pending.set(None);
                 debug!(message_id = %anchor.message_id, "cancelled stale text chat scroll anchor");
+                return;
+            }
+            if matches!(command, ScrollCommand::Jump { .. })
+                && !current_ids.contains(&anchor.message_id)
+            {
+                pending.set(None);
                 return;
             }
             let Some((message_id, inside_y)) = anchor.resolve(&current_ids) else {
@@ -94,8 +102,13 @@ pub(super) fn use_anchor_elements(
         restoring.set(true);
         spawn(async move {
             match &command {
-                ScrollCommand::Restore { anchor } => {
-                    if restore_anchor(list, elements, anchor).await
+                ScrollCommand::Restore { anchor } | ScrollCommand::Jump { anchor } => {
+                    let probe = if matches!(command, ScrollCommand::Jump { .. }) {
+                        motion_probe.peek().clone()
+                    } else {
+                        None
+                    };
+                    if restore_anchor(list, elements, anchor, probe).await
                         && let Some((group_id, _, _, _)) =
                             super::prepare_text_chat_groups(&messages.peek())
                                 .into_iter()
@@ -195,7 +208,7 @@ pub(super) async fn capture_anchor(
 /// Принудительно монтирует группу с целевым сообщением, даже если её placeholder вне окна.
 pub(super) fn targets_group(command: Option<ScrollCommand>, messages: &[TextChatMessage]) -> bool {
     match command {
-        Some(ScrollCommand::Restore { anchor }) => messages
+        Some(ScrollCommand::Restore { anchor } | ScrollCommand::Jump { anchor }) => messages
             .iter()
             .any(|message| message.id == anchor.message_id),
         _ => false,
@@ -222,6 +235,7 @@ async fn restore_anchor(
     list: Rc<MountedData>,
     elements: AnchorElements,
     anchor: &ScrollAnchor,
+    motion_probe: Option<Rc<MountedData>>,
 ) -> bool {
     let Some(row) = elements.rows.peek().get(&anchor.message_id).cloned() else {
         return false;
@@ -247,10 +261,24 @@ async fn restore_anchor(
         rect.size.height,
         anchor.inside_y,
     );
-    if let Err(error) = list
-        .scroll(PixelsVector2D::new(0.0, y), ScrollBehavior::Instant)
-        .await
-    {
+    // Для далёкого перехода не прокручиваем сотни виртуальных строк подряд.
+    let motion_allowed = if let Some(probe) = motion_probe {
+        probe
+            .get_client_rect()
+            .await
+            .is_ok_and(|rect| rect.size.width > 0.0)
+    } else {
+        false
+    };
+    if !elements.is_current(anchor) {
+        return false;
+    }
+    let behavior = if motion_allowed && (y - offset.y).abs() <= viewport.size.height * 2.0 {
+        ScrollBehavior::Smooth
+    } else {
+        ScrollBehavior::Instant
+    };
+    if let Err(error) = list.scroll(PixelsVector2D::new(0.0, y), behavior).await {
         warn!(?error, message_id = %anchor.message_id, "failed to restore text chat scroll anchor");
         false
     } else {

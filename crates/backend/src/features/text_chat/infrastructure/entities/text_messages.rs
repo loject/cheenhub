@@ -19,6 +19,8 @@ pub struct Model {
     pub author_nickname: String,
     /// Тело сообщения.
     pub body: String,
+    /// Ссылка на оригинал ответа без копирования его содержимого.
+    pub reply_to_message_id: Option<Uuid>,
     /// Временная метка создания сообщения.
     pub created_at: DateTimeUtc,
     /// Время последнего изменения текста сообщения.

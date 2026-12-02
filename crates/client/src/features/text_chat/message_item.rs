@@ -28,6 +28,8 @@ pub(crate) fn ChatMessageItem(
     #[props(default)] is_pinned: bool,
     #[props(default)] on_pin_toggle: Option<EventHandler<String>>,
     #[props(default)] highlighted: bool,
+    #[props(default)] on_reply: Option<EventHandler<String>>,
+    #[props(default)] on_reply_jump: Option<EventHandler<String>>,
     children: Element,
 ) -> Element {
     let register_anchor =
@@ -42,6 +44,9 @@ pub(crate) fn ChatMessageItem(
     let active_edit = inline_edit.filter(|state| can_edit && state.message_id == message.id);
     let is_editing = active_edit.is_some();
     let can_pin = can_pin_messages && on_pin_toggle.is_some();
+    let can_reply = on_reply.is_some() && !removing;
+    let quick_reply_id = message.id.clone();
+    let menu_reply_id = message.id.clone();
     let mut menu_pos = use_signal(|| None::<(f64, f64)>);
     let highlight_class = if is_editing {
         "bg-white/[0.025]"
@@ -81,7 +86,7 @@ pub(crate) fn ChatMessageItem(
             class: "{row_class} {highlight_class} group/msg relative flex w-full items-start justify-between gap-3 rounded-xl px-2 py-1 transition-colors duration-100 hover:z-30 focus-within:z-30",
             onmounted: move |event| register_anchor.call(event.data.clone()),
             oncontextmenu: move |event| {
-                if is_editing || (!can_delete && !can_pin && !can_edit) {
+                if is_editing || (!can_delete && !can_pin && !can_edit && !can_reply) {
                     return;
                 }
                 event.prevent_default();
@@ -111,6 +116,9 @@ pub(crate) fn ChatMessageItem(
                         }
                         span { "Закреплено в комнате" }
                     }
+                }
+                if let Some(reply) = message.reply.clone() {
+                    super::reply_quote::ReplyQuote { reply, animate, on_jump: on_reply_jump }
                 }
                 if let Some(edit_state) = active_edit {
                     RoomMessageInlineEditor {
@@ -149,17 +157,31 @@ pub(crate) fn ChatMessageItem(
                     {delivery_status_marks(status)}
                 }
             }
-            if (can_copy || can_pin || can_delete || can_edit) && !is_editing {
+            if (can_copy || can_pin || can_delete || can_edit || can_reply) && !is_editing {
                 div {
-                    class: "pointer-events-none absolute -top-3 right-2 z-20 flex items-center gap-0.5 rounded-xl border border-zinc-800 bg-zinc-950/95 p-1 opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md transition-opacity duration-100 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100",
+                    class: "pointer-events-none absolute -top-3 right-2 z-20 flex items-center gap-0.5 rounded-xl border border-zinc-800 bg-zinc-950/95 p-1 opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md transition-opacity duration-100 motion-reduce:transition-none group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100",
                     if show_hover_time {
                         span { class: "px-1.5 text-[10px] tabular-nums text-zinc-400 min-[901px]:hidden", "{item_time}" }
+                    }
+                    if can_reply {
+                        if let Some(handler) = on_reply {
+                            button {
+                                r#type: "button",
+                                class: "group/action relative flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 hover:bg-zinc-800 hover:text-white",
+                                "aria-label": "Ответить на сообщение",
+                                onclick: move |_| handler.call(quick_reply_id.clone()),
+                                svg { class: "h-3.5 w-3.5", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.9",
+                                    "aria-hidden": "true",
+                                    path { stroke_linecap: "round", stroke_linejoin: "round", d: "M9 10 4 15l5 5M4 15h11a5 5 0 0 0 5-5V4" }
+                                }
+                                {action_tooltip("Ответить")}
+                            }
+                        }
                     }
                     if can_copy {
                         button {
                             r#type: "button",
-                            class: "flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:cursor-wait disabled:opacity-60",
-                            title: "Скопировать сообщение",
+                            class: "group/action relative flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:cursor-wait disabled:opacity-60",
                             "aria-label": "Скопировать сообщение",
                             disabled: copying(),
                             onclick: move |_| {
@@ -195,19 +217,20 @@ pub(crate) fn ChatMessageItem(
                                     path { stroke_linecap: "round", stroke_linejoin: "round", d: "M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" }
                                 }
                             }
+                            {action_tooltip("Копировать")}
                         }
                     }
                     if can_pin {
                         if let Some(handler) = quick_pin_handler {
                             button {
                                 r#type: "button",
-                                class: if is_pinned { "flex h-7 items-center gap-1 rounded-lg bg-blue-500/20 px-2 text-[11px] font-medium text-blue-200 transition-colors hover:bg-blue-500/30" } else { "flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-100" },
-                                title: if is_pinned { "Открепить сообщение" } else { "Закрепить сообщение" },
+                                class: if is_pinned { "group/action relative flex h-7 w-7 items-center justify-center rounded-lg bg-blue-500/20 text-blue-200 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 hover:bg-blue-500/30" } else { "group/action relative flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 hover:bg-zinc-800 hover:text-zinc-100" },
+                                "aria-label": if is_pinned { "Открепить сообщение" } else { "Закрепить сообщение" },
                                 onclick: move |_| handler.call(quick_pin_id.clone()),
                                 svg { class: "h-3.5 w-3.5", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.9",
                                     path { stroke_linecap: "round", stroke_linejoin: "round", d: "m16 3 5 5-4 1-3 4-1 3-2 2-5-5 2-2 3-1 4-3 1-4zM9 15l-5 6" }
                                 }
-                                if is_pinned { "Открепить" } else { "Закрепить" }
+                                {action_tooltip(if is_pinned { "Открепить" } else { "Закрепить" })}
                             }
                         }
                     }
@@ -215,26 +238,26 @@ pub(crate) fn ChatMessageItem(
                         if let Some(handler) = quick_edit_handler {
                             button {
                                 r#type: "button",
-                                class: "flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white",
-                                title: "Редактировать сообщение",
+                                class: "group/action relative flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 hover:bg-zinc-800 hover:text-white",
+                                "aria-label": "Редактировать сообщение",
                                 onclick: move |_| handler.call(quick_edit_id.clone()),
                                 svg { class: "h-3.5 w-3.5", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.9",
                                     path { stroke_linecap: "round", stroke_linejoin: "round", d: "m16.9 3.9 3.2 3.2M4 20l4.5-1 11-11a2.3 2.3 0 0 0-3.2-3.2l-11 11L4 20z" }
                                 }
-                                "Изменить"
+                                {action_tooltip("Изменить")}
                             }
                         }
                     }
                     if can_delete {
                         button {
                             r#type: "button",
-                            class: "flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-red-500/15 hover:text-red-300",
-                            title: "Удалить сообщение",
+                            class: "group/action relative flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 hover:bg-red-500/15 hover:text-red-300",
                             "aria-label": "Удалить сообщение",
                             onclick: move |_| on_delete.call(quick_delete_id.clone()),
                             svg { class: "h-3.5 w-3.5", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.9",
                                 path { stroke_linecap: "round", stroke_linejoin: "round", d: "M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v7m4-7v7" }
                             }
+                            {action_tooltip("Удалить")}
                         }
                     }
                 }
@@ -255,6 +278,16 @@ pub(crate) fn ChatMessageItem(
                         class: "fixed z-[1000] min-w-[180px] overflow-hidden rounded-[16px] border border-zinc-800 bg-zinc-950/95 p-1.5 shadow-[0_20px_60px_rgba(0,0,0,.55)] backdrop-blur-xl",
                         style: "left: clamp(12px, {x}px, calc(100vw - 200px)); top: clamp(12px, {y}px, calc(100vh - 80px));",
                         onclick: move |event| event.stop_propagation(),
+                        if can_reply {
+                            if let Some(handler) = on_reply {
+                                button {
+                                    r#type: "button",
+                                    class: "flex min-h-10 w-full items-center rounded-xl px-3 py-2.5 text-left text-[13px] text-zinc-200 hover:bg-white/10",
+                                    onclick: move |_| { menu_pos.set(None); handler.call(menu_reply_id.clone()); },
+                                    "Ответить"
+                                }
+                            }
+                        }
                         if can_edit {
                             if let Some(handler) = on_edit {
                                 button {
@@ -307,6 +340,17 @@ pub(crate) fn ChatMessageItem(
                     }
                 }
             }
+        }
+    }
+}
+
+// Подсказка не меняет размеры панели и не перехватывает указатель.
+fn action_tooltip(label: &str) -> Element {
+    rsx! {
+        span {
+            class: "pointer-events-none absolute right-0 top-[calc(100%+8px)] z-30 translate-y-1 whitespace-nowrap rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-200 opacity-0 shadow-lg transition-[opacity,transform] duration-150 group-hover/action:translate-y-0 group-hover/action:opacity-100 group-focus-visible/action:translate-y-0 group-focus-visible/action:opacity-100 motion-reduce:transform-none motion-reduce:transition-none",
+            "aria-hidden": "true",
+            "{label}"
         }
     }
 }

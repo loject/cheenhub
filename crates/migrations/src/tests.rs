@@ -378,3 +378,12 @@ struct AcceptanceRow {
     source: String,
     accepted_at: DateTime<Utc>,
 }
+
+#[test]
+fn migration_registry_contains_room_message_reply_link() {
+    assert!(
+        Migrator::migrations()
+            .iter()
+            .any(|migration| migration.name() == "m20261129_000047_add_text_message_reply")
+    );
+}

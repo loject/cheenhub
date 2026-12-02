@@ -131,6 +131,9 @@ pub struct SendMessage {
     /// Идентификаторы загруженных вложений-изображений, которые нужно включить в сообщение.
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    /// Идентификатор исходного сообщения в той же комнате.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
 }
 
 /// Полезная нагрузка ответа после принятия отправки сообщения.
@@ -330,6 +333,25 @@ pub struct UnpinMessageAccepted {
     pub message_id: String,
 }
 
+/// Актуальное представление оригинала для отображения ответа.
+///
+/// У удалённого или недоступного оригинала ник и текст отсутствуют.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextChatReply {
+    /// Идентификатор исходного сообщения.
+    pub message_id: String,
+    /// Ник автора доступного оригинала.
+    pub author_nickname: Option<String>,
+    /// Фрагмент актуального текста; пустой для сообщения только с вложением.
+    pub body: Option<String>,
+    /// Время последней редакции оригинала в RFC3339, независимо от редакции ответа.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<String>,
+    /// Признак временной недоступности projection, не означающий удаление оригинала.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
+}
+
 /// Полезная нагрузка сообщения текстового чата.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextChatMessage {
@@ -353,6 +375,9 @@ pub struct TextChatMessage {
     /// Статус доставки для личных сообщений.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_status: Option<DmMessageDeliveryStatus>,
+    /// Серверное представление исходного сообщения, если это ответ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<TextChatReply>,
     /// Временная метка создания сообщения в формате RFC3339.
     pub created_at: String,
     /// Время последнего изменения текста в формате RFC3339.

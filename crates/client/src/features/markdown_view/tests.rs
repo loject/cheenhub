@@ -89,6 +89,7 @@ fn chat_item_app() -> Element {
     let body = use_signal(|| "Старое **сообщение**".to_owned());
     BODY.with_borrow_mut(|slot| *slot = Some(body));
     let message = TextChatMessage {
+        reply: None,
         id: "message".into(),
         server_id: "server".into(),
         room_id: "room".into(),

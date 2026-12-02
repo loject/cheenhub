@@ -39,6 +39,12 @@ pub(crate) fn prepare_text_chat_groups(messages: &[TextChatMessage]) -> Vec<Virt
                     })
                 }),
             );
+            let estimated_height = estimated_height
+                + group
+                    .iter()
+                    .filter(|message| message.reply.is_some())
+                    .count() as f64
+                    * 62.0;
             Some((
                 first_message.id.clone(),
                 date_label,

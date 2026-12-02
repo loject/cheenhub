@@ -10,6 +10,7 @@ fn inline_editor_offers_markdown_preview() {
 
     fn app() -> Element {
         let message = TextChatMessage {
+            reply: None,
             id: "message".into(),
             server_id: "server".into(),
             room_id: "room".into(),

@@ -30,6 +30,7 @@ async fn room_history_returns_latest_fifty_oldest_to_newest() {
         state
             .text_chat_store
             .insert_text_message(TextMessage {
+                reply_to_message_id: None,
                 id: Uuid::new_v4(),
                 server_id,
                 room_id,
@@ -85,6 +86,7 @@ async fn room_history_page_before_cursor_returns_older_messages() {
         state
             .text_chat_store
             .insert_text_message(TextMessage {
+                reply_to_message_id: None,
                 id: Uuid::new_v4(),
                 server_id,
                 room_id,
@@ -160,6 +162,7 @@ async fn foreign_history_cursor_is_rejected() {
     state
         .text_chat_store
         .insert_text_message(TextMessage {
+            reply_to_message_id: None,
             id: foreign_message_id,
             server_id,
             room_id: other_room_id,
@@ -231,6 +234,7 @@ async fn server_system_author_uses_configured_name_and_server_avatar_in_history(
     state
         .text_chat_store
         .insert_text_message(TextMessage {
+            reply_to_message_id: None,
             id: Uuid::new_v4(),
             server_id,
             room_id: room.id,

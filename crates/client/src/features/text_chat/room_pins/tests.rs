@@ -6,6 +6,7 @@ use super::PinPreview;
 fn text_pin_preview_keeps_message_identity_and_formats_timestamp() {
     let pin = PinnedTextMessage {
         message: TextChatMessage {
+            reply: None,
             id: "message-id".to_owned(),
             server_id: "server-id".to_owned(),
             room_id: "room-id".to_owned(),

@@ -23,7 +23,7 @@ mod history_authors;
 mod message_summary;
 mod pins;
 
-use message_summary::message_summary;
+use message_summary::{message_summary, reply_projections};
 
 pub(crate) use attachments::{chat_image, upload_chat_image};
 pub(crate) use author_roles::resolve_author_roles;
@@ -105,6 +105,7 @@ pub(crate) async fn load_room_history(
         author_roles::author_role_ids(state, &server, &author_ids).await?
     };
 
+    let replies = reply_projections(state, &page.messages).await?;
     Ok(RoomHistory {
         server_id: server_id.to_string(),
         room_id: room_id.to_string(),
@@ -112,8 +113,11 @@ pub(crate) async fn load_room_history(
             .messages
             .iter()
             .map(|message| {
-                let mut summary =
-                    message_summary(message, avatar_urls.get(&message.author_user_id).cloned());
+                let mut summary = message_summary(
+                    message,
+                    avatar_urls.get(&message.author_user_id).cloned(),
+                    &replies,
+                );
                 if deleted_authors[&message.author_user_id] {
                     summary.author_nickname = "Удалённый пользователь".to_owned();
                     summary.author_avatar_url = None;
@@ -126,7 +130,7 @@ pub(crate) async fn load_room_history(
     })
 }
 
-/// Принимает сообщение, запускает рассылку и сохранение и сразу возвращает ответ.
+/// Сохраняет сообщение до рассылки и подтверждения отправки.
 pub(crate) async fn send_message(
     state: &AppState,
     user: &AuthUser,
@@ -151,6 +155,11 @@ pub(crate) async fn send_message(
             .map_err(|message| TextChatApplicationError::BadRequest(message.to_owned()))?
             .body
     };
+    let reply_to_message_id = request
+        .reply_to_message_id
+        .as_deref()
+        .map(|id| parse_id(id, "Исходное сообщение недоступно."))
+        .transpose()?;
     let message = TextMessage {
         id: Uuid::new_v4(),
         server_id,
@@ -158,15 +167,27 @@ pub(crate) async fn send_message(
         author_user_id: *user_id,
         author_nickname: user.nickname.clone(),
         body,
+        reply_to_message_id,
         attachments,
         created_at: Utc::now(),
         edited_at: None,
         deleted_at: None,
         deleted_by_user_id: None,
     };
-    let payload = message_summary(&message, user.avatar_url.clone());
-    let state_for_insert = state.clone();
-    let message_for_insert = message.clone();
+    let inserted = state
+        .text_chat_store
+        .insert_text_message(message.clone())
+        .await
+        .map_err(TextChatApplicationError::Internal)?;
+    if !inserted {
+        tracing::warn!(%server_id, %room_id, %user_id, ?reply_to_message_id, "rejected text chat reply: original unavailable");
+        return Err(TextChatApplicationError::BadRequest(
+            "Исходное сообщение недоступно.".to_owned(),
+        ));
+    }
+    let payload =
+        message_summary::committed_message_summary(state, &message, user.avatar_url.clone()).await;
+    tracing::debug!(message_id = %message.id, %room_id, ?reply_to_message_id, "persisted text chat message");
 
     if let Err(error) =
         fanout_room_message(state, payload.clone(), TextChatKind::MessageCreated).await
@@ -180,23 +201,6 @@ pub(crate) async fn send_message(
             "failed to schedule text chat fanout"
         );
     }
-
-    tokio::spawn(async move {
-        if let Err(error) = state_for_insert
-            .text_chat_store
-            .insert_text_message(message_for_insert.clone())
-            .await
-        {
-            error!(
-                message_id = %message_for_insert.id,
-                server_id = %message_for_insert.server_id,
-                room_id = %message_for_insert.room_id,
-                user_id = %message_for_insert.author_user_id,
-                %error,
-                "failed to persist fanned out text chat message"
-            );
-        }
-    });
 
     Ok(SendMessageAccepted { message: payload })
 }
