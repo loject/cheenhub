@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::fs;
+use std::fs::{self, File};
 use std::path::Path;
 use std::process::Command;
 
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::XtaskResult;
 
 const BASELINES_PATH: &str = "coverage/baselines.json";
-const REPORT_PATH: &str = "target/llvm-cov/cheenhub-summary.json";
+const GATE_DIRECTORY: &str = "target/cheenhub-coverage-gate";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct CoverageLines {
@@ -36,6 +36,8 @@ pub(super) fn run(args: Vec<String>) -> XtaskResult<()> {
     env::set_current_dir(root.trim())
         .map_err(|error| format!("failed to enter repository root: {error}"))?;
 
+    let gate_directory = Path::new(GATE_DIRECTORY);
+    let _lock = lock_coverage_gate(gate_directory)?;
     let platform = env::consts::OS;
     let path = Path::new(BASELINES_PATH);
     let mut baselines = read_baselines(path)?;
@@ -45,7 +47,7 @@ pub(super) fn run(args: Vec<String>) -> XtaskResult<()> {
         return Err(missing_baseline_error(platform));
     }
 
-    let measured = measure_coverage()?;
+    let measured = measure_coverage(gate_directory)?;
     match action {
         "check" => {
             check_for_os(&baselines, platform, measured)?;
@@ -85,15 +87,50 @@ fn read_baselines(path: &Path) -> XtaskResult<BTreeMap<String, CoverageLines>> {
     Ok(baselines)
 }
 
-fn measure_coverage() -> XtaskResult<CoverageLines> {
-    let report_path = Path::new(REPORT_PATH);
-    if let Some(parent) = report_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to prepare coverage directory: {error}"))?;
-    }
+fn lock_coverage_gate(directory: &Path) -> XtaskResult<File> {
+    fs::create_dir_all(directory).map_err(|error| {
+        format!(
+            "failed to prepare coverage directory {}: {error}",
+            directory.display()
+        )
+    })?;
+    let lock_path = directory.join("coverage.lock");
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|error| {
+            format!(
+                "failed to open coverage lock {}: {error}",
+                lock_path.display()
+            )
+        })?;
+    println!(
+        "Waiting for workspace coverage lock ({})...",
+        lock_path.display()
+    );
+    // cargo-llvm-cov очищает артефакты до запуска тестов и читает их после завершения Cargo.
+    lock.lock().map_err(|error| {
+        format!(
+            "failed to acquire coverage lock {}: {error}",
+            lock_path.display()
+        )
+    })?;
+    Ok(lock)
+}
 
-    println!("Measuring workspace line coverage (this may take a while)...");
+fn measure_coverage(directory: &Path) -> XtaskResult<CoverageLines> {
+    let report_path = directory.join("cheenhub-summary.json");
+    let artifacts = directory.join("artifacts");
+    println!(
+        "Measuring workspace line coverage in {}...",
+        artifacts.display()
+    );
     let status = Command::new("cargo")
+        .env("CARGO_LLVM_COV_TARGET_DIR", &artifacts)
+        .env("CARGO_LLVM_COV_BUILD_DIR", &artifacts)
         .args([
             "llvm-cov",
             "--workspace",
@@ -101,8 +138,8 @@ fn measure_coverage() -> XtaskResult<CoverageLines> {
             "--json",
             "--summary-only",
             "--output-path",
-            REPORT_PATH,
         ])
+        .arg(&report_path)
         .status()
         .map_err(|error| {
             format!(
@@ -115,7 +152,7 @@ fn measure_coverage() -> XtaskResult<CoverageLines> {
         ));
     }
 
-    let report = fs::read_to_string(report_path)
+    let report = fs::read_to_string(&report_path)
         .map_err(|error| format!("failed to read {}: {error}", report_path.display()))?;
     parse_report(&report)
 }

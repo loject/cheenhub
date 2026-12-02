@@ -398,7 +398,7 @@ fn push_git_release_command(tag: &str) -> Command {
 }
 
 fn run_release_build() -> XtaskResult<()> {
-    println!("Running cargo build before creating the git tag.");
+    println!("Running cargo build for the release.");
     checked_status(Command::new("cargo").args([
         "build",
         "--workspace",

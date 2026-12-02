@@ -33,30 +33,35 @@ pub(super) fn run_release_version(args: Vec<String>) -> XtaskResult<()> {
         "tag" => {
             let release = release_target_from_args(&args[1..])?;
             println!("Selected release tag: {}", release.tag);
-            if git_output(["tag", "--list"])?
+            ensure_clean_worktree("before preparing the release")?;
+            let existing_tag = git_output(["tag", "--list"])?
                 .lines()
-                .any(|tag| tag == release.tag)
-            {
-                return Err(format!(
-                    "release tag {} already exists; choose a new version",
-                    release.tag
-                ));
-            }
-            ensure_clean_worktree("before updating the release version")?;
+                .any(|tag| tag == release.tag);
             crate::release_notes::ReleaseNotes::read(&release.tag)?;
             println!("Release notes ready: {}", release.tag);
-            update_workspace_version(Path::new(ROOT_MANIFEST), &release.version)?;
+            if !existing_tag {
+                update_workspace_version(Path::new(ROOT_MANIFEST), &release.version)?;
+            }
             let workspace = Workspace::read(Path::new(ROOT_MANIFEST))?;
+            if existing_tag {
+                validate_release_retry(&release, &workspace)?;
+                println!("Resuming release with existing tag {}.", release.tag);
+            }
             workspace.check_release_version()?;
             run_release_build()?;
-            commit_release_changes(&release.tag)?;
-            ensure_clean_worktree("before creating the git tag")?;
-            create_git_tag(&release.tag)?;
-            push_git_release(&release.tag)?;
-            println!(
-                "Created git tag {} and pushed main and the tag to origin.",
-                release.tag
-            );
+            if !existing_tag {
+                commit_release_changes(&release.tag)?;
+            }
+            ensure_clean_worktree("before publishing the release")?;
+            if !existing_tag {
+                create_git_tag(&release.tag)?;
+            }
+            push_git_release(&release.tag).map_err(|error| {
+                format!(
+                    "{error}\nLocal release tag {} was retained. After resolving the push error, retry with `cargo run -p xtask -- release-version tag {}`.",
+                    release.tag, release.tag
+                )
+            })?;
         }
         "-h" | "--help" | "help" => {
             println!(
@@ -74,6 +79,27 @@ pub(super) fn run_release_version(args: Vec<String>) -> XtaskResult<()> {
 struct ReleaseTarget {
     tag: String,
     version: String,
+}
+
+fn validate_release_retry(release: &ReleaseTarget, workspace: &Workspace) -> XtaskResult<()> {
+    let tag_commit = git_output([
+        "rev-parse",
+        "--verify",
+        &format!("refs/tags/{}^{{commit}}", release.tag),
+    ])?;
+    let main_commit = git_output(["rev-parse", "--verify", "refs/heads/main"])?;
+    let current_commit = git_output(["rev-parse", "--verify", "HEAD"])?;
+    if tag_commit != main_commit
+        || tag_commit != current_commit
+        || workspace.version != release.version
+    {
+        return Err(format!(
+            "release tag {} already exists; retry requires HEAD and local main at the tag commit and a matching workspace version",
+            release.tag
+        ));
+    }
+
+    Ok(())
 }
 
 fn release_target_from_args(args: &[String]) -> XtaskResult<ReleaseTarget> {
